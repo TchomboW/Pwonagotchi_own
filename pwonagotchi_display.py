@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Pwonagotchi E-Ink Display — faithful port of pwnagotchi's Waveshare 3.7in UI.
+"""Pwonagotchi E-Ink Display — faithful port of pwnagotchi's Waveshare 2.13in V3 UI.
 
-Layout, faces, fonts, status strings and plugin elements come from
-jayofelony/pwnagotchi (ui/hw/waveshare3in7.py, ui/view.py, ui/faces.py,
-ui/fonts.py, ui/components.py, voice.py, plugins/default/memtemp.py),
-rendered for the Waveshare 3.7in panel (480x280 landscape, 1-bit).
+Layout, faces, fonts, status strings come from jayofelony/pwnagotchi
+(ui/hw/waveshare2in13_V3.py, ui/view.py, ui/faces.py, ui/fonts.py,
+ui/components.py, voice.py), rendered for the Waveshare 2.13inch e-Paper
+HAT V3 panel: 250x122 landscape canvas, 1-bit, driver RAM 122x250 portrait
+(getbuffer() rotates). The V3 chip needs its own command set (epd2in13_V3,
+Waveshare V1.2 2022-08-9) — the old epd3in7 (3.7in) driver was the wrong
+panel family and stalled every refresh on BUSY.
 
-Robustness (2026-12-25 fixes retained): no full-screen Clear() on init,
-every EPD op runs in a bounded worker thread, 3 consecutive failures
-disable the display (headless fallback). Requires the ReadBusy() timeout
-patch in /home/pi/e-Paper/lib (.bak-20261225).
+Refresh strategy = jay's: one full Clear + displayPartBaseImage at init,
+then displayPartial (fast, flash-less) per frame.
+
+Robustness retained: every EPD op runs in a bounded worker thread, driver
+ReadBusy has a 30s deadline, 3 consecutive failures disable the display
+(headless fallback). Self-contained: driver+epdconfig live in ./epd_v3/.
 """
 import sys
 import os
@@ -20,17 +25,20 @@ import textwrap
 import threading
 from datetime import datetime
 
-# Add e-Paper library to path
-sys.path.insert(0, '/home/pi/e-Paper/lib')
+# Self-contained driver package (repo root on sys.path, cwd-independent)
+_REPO = os.path.dirname(os.path.abspath(__file__))
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
 
-from waveshare_epd import epd3in7
+from epd_v3 import epd2in13_v3 as epd_mod
 from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger('pwonagotchi.display')
 
-VERSION = 'v1.2.0'
+VERSION = 'v1.3.0'
+VERSION_NUM = '1.3.0'
 MAX_CONSECUTIVE_FAILURES = 3
-OP_TIMEOUT = 35  # seconds per EPD op; library ReadBusy times out at 30s
+OP_TIMEOUT = 35  # seconds per EPD op; driver ReadBusy times out at 30s
 
 # ---------------------------------------------------------------- original UI assets
 # pwnagotchi/ui/faces.py + defaults.toml [ui.faces] — glyph-safe subset
@@ -64,23 +72,22 @@ VOICE_LINES = [
     'ZzzzZZzzzzZzzz',
 ]
 
-# waveshare3in7.py layout() — exact coordinates (480x280 landscape)
+# waveshare2in13_V3.py layout() — exact coordinates (250x122 landscape).
+# NOTE: no CHG and no memtemp block on this panel — jay's 2.13 V3 layout
+# does not define them (faithful port, no reinvention).
 LAYOUT = {
-    'width': 480, 'height': 280,
-    'channel': (0, 0), 'aps': (75, 0), 'chg': (267, 0),
-    'uptime': (356, 0),  # 377 (original) clips HH:MM:SS past the 480px edge
-    'line1_y': 25, 'line2_y': 255,
-    'face': (0, 34), 'name': (35, 105),
-    'status': (225, 35), 'status_max': 21,
-    'shakes': (0, 258), 'mode': (430, 258),
-    # memtemp plugin block (photo position on 3.7in), fields mem/cpu/freq/temp
-    'memtemp_header': (248, 192), 'memtemp_data': (248, 216),  # 285 clips the 20-char header
+    'width': 250, 'height': 122,
+    'channel': (0, 0), 'aps': (28, 0), 'uptime': (185, 0),
+    'line1_y': 14, 'line2_y': 108,
+    'face': (0, 40), 'name': (5, 20),
+    'status': (125, 20), 'status_max': 20,
+    'shakes': (0, 109), 'mode': (225, 109),
 }
-# ui/fonts.py setup(20, 19, 20, 45, 35, 19) for waveshare3in7
-FONT_SIZES = {'bold': 20, 'bold_small': 19, 'medium': 20, 'huge': 45,
-              'bold_big': 35, 'small': 19}
+# ui/fonts.py setup(10, 8, 10, 35, 25, 9) for waveshare2in13_V3
+FONT_SIZES = {'bold': 10, 'bold_small': 8, 'medium': 10, 'huge': 35,
+              'bold_big': 25, 'small': 9}
 FONT_DIR = '/usr/share/fonts/truetype/dejavu'
-FIELD_WIDTH = 4  # memtemp pad_text width
+STATUS_LINE_H = 12  # 10px font + 2px gap (Text.draw stacking)
 
 
 class DisplayTimeout(Exception):
@@ -108,49 +115,6 @@ def _run_bounded(fn, timeout, what):
 
 
 # ---------------------------------------------------------------- system data
-
-def get_sys_stats():
-    """Real mem/cpu/freq/tem for the memtemp block. All best-effort."""
-    stats = {'mem': None, 'cpu': None, 'freq': None, 'temp': None}
-    try:
-        mi = {}
-        with open('/proc/meminfo') as f:
-            for line in f:
-                k, _, v = line.partition(':')
-                parts = v.split()
-                if parts:
-                    mi[k.strip()] = int(parts[0])
-        total = mi.get('MemTotal', 0)
-        avail = mi.get('MemAvailable', 0)
-        if total:
-            stats['mem'] = '%d%%' % int(100 * (total - avail) / total)
-    except Exception:
-        pass
-    try:
-        def sample():
-            with open('/proc/stat') as f:
-                vals = list(map(int, f.readline().split()[1:]))
-            return sum(vals), vals[3]
-        t1, i1 = sample()
-        time.sleep(0.25)
-        t2, i2 = sample()
-        dt = t2 - t1
-        if dt > 0:
-            stats['cpu'] = '%d%%' % max(0, min(100, int(100 * (1 - (i2 - i1) / dt))))
-    except Exception:
-        pass
-    try:
-        with open('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq') as f:
-            stats['freq'] = '%.1fG' % (int(f.read()) / 1e6)
-    except Exception:
-        stats['freq'] = '--'
-    try:
-        with open('/sys/class/thermal/thermal_zone0/temp') as f:
-            stats['temp'] = '%dC' % (int(f.read()) // 1000)
-    except Exception:
-        stats['temp'] = '--'
-    return stats
-
 
 def get_battery_level():
     """Battery level from PiSugar socket (if available)."""
@@ -183,15 +147,10 @@ def get_uptime():
         return '00:00:00'
 
 
-def pad_text(data):
-    """memtemp.py pad_text: right-align into FIELD_WIDTH."""
-    return ' ' * max(0, FIELD_WIDTH - len(str(data))) + str(data)
-
-
 # ---------------------------------------------------------------- display class
 
 class PwonagotchiDisplay:
-    """Waveshare 3.7in e-ink, pwnagotchi-style status screen."""
+    """Waveshare 2.13in V3 e-ink, pwnagotchi-style status screen."""
 
     def __init__(self):
         self.epd = None
@@ -221,19 +180,22 @@ class PwonagotchiDisplay:
         return font
 
     def init(self):
-        """Initialize the panel (bounded, never hangs the caller)."""
+        """Initialize the panel: V3 init + full clear + partial base image."""
         if self._dead:
             return False
         try:
             def do():
-                self.epd = epd3in7.EPD()
-                self.width, self.height = self.epd.width, self.epd.height
-                self.epd.init(0)  # no Clear(): first full frame covers RAM
+                self.epd = epd_mod.EPD()
+                self.epd.init()          # V3 command set (0x01=0xf9 etc.)
+                self.epd.Clear(0xFF)     # one full flash to white
+                blank = Image.new('1', (LAYOUT['width'], LAYOUT['height']), 255)
+                self.epd.displayPartBaseImage(self.epd.getbuffer(blank))
                 return True
             _run_bounded(do, OP_TIMEOUT, 'display init')
             self.initialized = True
             self._fail_streak = 0
-            logger.info('E-Ink display initialized (%dx%d)', self.width, self.height)
+            logger.info('E-Ink display initialized (2.13in V3, %dx%d landscape)',
+                        self.width, self.height)
             return True
         except Exception as e:
             self._fail_streak += 1
@@ -255,29 +217,24 @@ class PwonagotchiDisplay:
     def render_frame(self, epoch_count, network_status, scan_results,
                      battery_level=None, uptime=None, aps_count=None,
                      channel=None, pwnd_count=None):
-        """Draw the original pwnagotchi 3.7in status frame; return PIL image."""
-        # NOTE: canvas is the LANDSCAPE layout size (480x280) - the vendor
-        # getbuffer() transposes it into the panel's 280x480 RAM. Do not use
-        # self.width/height here (those are the panel's native portrait dims).
+        """Draw the original pwnagotchi 2.13in V3 status frame; return PIL image."""
+        # Canvas is the LANDSCAPE layout size (250x122) - the driver
+        # getbuffer() rotates it into the panel's 122x250 portrait RAM.
         W, H = LAYOUT['width'], LAYOUT['height']
         img = Image.new('1', (W, H), 255)
         d = ImageDraw.Draw(img)
         f_bold = self._load_font(True, FONT_SIZES['bold'])
         f_med = self._load_font(False, FONT_SIZES['medium'])
         f_huge = self._load_font(True, FONT_SIZES['huge'])
-        f_small = self._load_font(False, FONT_SIZES['small'])
-        f_boldsm = self._load_font(True, FONT_SIZES['bold_small'])
 
         # separator lines (line1 / line2)
         d.line((0, LAYOUT['line1_y'], W, LAYOUT['line1_y']), fill=0)
         d.line((0, LAYOUT['line2_y'], W, LAYOUT['line2_y']), fill=0)
 
-        # top bar: CH / APS / CHG / UP
-        self._labeled(d, LAYOUT['channel'], 'CH', channel if channel else '--', f_bold, f_med)
+        # top bar: CH / APS / UP  (no CHG on the 2.13 V3 layout)
+        self._labeled(d, LAYOUT['channel'], 'CH', channel if channel else '-', f_bold, f_med)
         aps_n = aps_count if aps_count is not None else 0
         self._labeled(d, LAYOUT['aps'], 'APS', '%d (00)' % aps_n, f_bold, f_med)
-        chg = ('%d%%' % battery_level) if battery_level is not None else '--'
-        self._labeled(d, LAYOUT['chg'], 'CHG', chg, f_bold, f_med)
         self._labeled(d, LAYOUT['uptime'], 'UP', uptime or '00:00:00', f_bold, f_med)
 
         # face: mood-based, authentic Unicode face strings (Huge font)
@@ -286,35 +243,30 @@ class PwonagotchiDisplay:
         face = random.choice(FACE_MOODS[mood])
         d.text(LAYOUT['face'], face, fill=0, font=f_huge)
 
-        # name tag
+        # name tag (view.py: Text('pwnagotchi>', font=fonts.Bold))
         d.text(LAYOUT['name'], 'pwnagotchi>', fill=0, font=f_bold)
 
-        # status: voice string wrapped at 21 chars + version line
+        # status: voice string + version line, wrapped at 20 chars
+        # (view.py on_starting appends "\n(vX.X.X.X)" to the status text)
         st_x, st_y = LAYOUT['status']
         msg = VOICE_LINES[int(epoch_count) % len(VOICE_LINES)]
-        lines = textwrap.wrap(msg, LAYOUT['status_max']) or ['']
-        for i, ln in enumerate(lines[:2]):
-            d.text((st_x, st_y + i * 24), ln, fill=0, font=f_med)
-        d.text((st_x, st_y + len(lines[:2]) * 24), VERSION, fill=0, font=f_small)
+        raw = msg + '\n(v%s)' % VERSION_NUM
+        lines = []
+        for seg in raw.split('\n'):
+            lines.extend(textwrap.wrap(seg, LAYOUT['status_max']) or [''])
+        for i, ln in enumerate(lines[:4]):
+            d.text((st_x, st_y + i * STATUS_LINE_H), ln, fill=0, font=f_med)
 
-        # memtemp block: header + data (mem cpu freq temp), real values
-        stats = get_sys_stats()
-        fields = ('mem', 'cpu', 'freq', 'temp')
-        header = ' '.join(pad_text(f) for f in fields)
-        data = ' '.join(pad_text(stats[f]) for f in fields)
-        d.text(LAYOUT['memtemp_header'], header, fill=0, font=f_small)
-        d.text(LAYOUT['memtemp_data'], data, fill=0, font=f_small)
-
-        # bottom bar: PWND (shakes) + mode
+        # bottom bar: PWND (shakes) + mode (view.py: both fonts.Bold)
         pwnd_n = pwnd_count if pwnd_count is not None else 0
         self._labeled(d, LAYOUT['shakes'], 'PWND ', '%d (00)' % pwnd_n, f_bold, f_med)
-        d.text(LAYOUT['mode'], 'AUTO', fill=0, font=f_boldsm)
+        d.text(LAYOUT['mode'], 'AUTO', fill=0, font=f_bold)
         return img
 
     def update_status(self, epoch_count, network_status, scan_results,
                       battery_level=None, uptime=None, aps_count=None,
                       channel=None, pwnd_count=None):
-        """Render + push one status frame (bounded)."""
+        """Render + push one status frame via partial refresh (bounded)."""
         if self._dead:
             return False
         if not self.initialized and not self.init():
@@ -325,7 +277,7 @@ class PwonagotchiDisplay:
                                     channel, pwnd_count)
 
             def do():
-                self.epd.display_1Gray(self.epd.getbuffer(img))
+                self.epd.displayPartial(self.epd.getbuffer(img))
             _run_bounded(do, OP_TIMEOUT, 'display update')
             self._fail_streak = 0
             logger.debug('Display updated: epoch=%s', epoch_count)
@@ -358,19 +310,21 @@ if __name__ == '__main__':
         preview = display.render_frame(
             42, 'connected', '126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
-            aps_count=126, channel='--', pwnd_count=9)
+            aps_count=126, channel='-', pwnd_count=9)
         preview.save('/tmp/pwo_preview.png')
         print('preview saved: /tmp/pwo_preview.png')
-        # buffer sanity check (catches orientation/size mistakes without panel)
+        # buffer sanity: 250x122 rotates to 122x250; PIL pads 122-bit rows
+        # to 16 bytes -> expected 16*250 = 4000
         try:
             buf = display.epd.getbuffer(preview)
-            print('getbuffer len=%d expected=%d' % (len(buf), display.epd.width * display.epd.height // 8))
+            expected = ((display.epd.width + 7) // 8) * display.epd.height
+            print('getbuffer len=%d expected=%d' % (len(buf), expected))
         except Exception as e:
             print('getbuffer check failed: %s' % e)
         ok = display.update_status(
             epoch_count=42, network_status='connected', scan_results='126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
-            aps_count=126, channel='--', pwnd_count=9)
+            aps_count=126, channel='-', pwnd_count=9)
         print('update ok=%s' % ok)
         display.shutdown()
     else:
