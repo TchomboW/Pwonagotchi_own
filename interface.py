@@ -88,7 +88,8 @@ async def main_daemon():
                         display.update_status, cycle_count, network_status,
                         f'{scan_count} scans', battery, uptime,
                         aps_count=scan_count,
-                        crack_info=orchestrator.format_crack_line()), timeout=45)
+                        crack_info=orchestrator.format_crack_line(),
+                        lvl_info=orchestrator.format_lvl_line()), timeout=45)
                 except asyncio.TimeoutError:
                     logger.warning('Display update timed out - skipped')
             

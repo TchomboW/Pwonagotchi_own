@@ -37,6 +37,12 @@ class PwonagotchiOrchestrator:
         self.intelligence_log = []
         self.crash_count = 0
         self.last_scan = None  # live scan state for the e-ink CRK line
+        # XP/leveling - OUR rules (verified: neither upstream repo ships a
+        # level system). +10 XP per successful scan, +25 per first-time
+        # target; level n->n+1 costs 100*n XP. Persisted: level_state.json.
+        self.level_state = {'xp': 0, 'level': 1, 'seen_targets': [],
+                            'total_awarded': 0}
+        self.level_file = 'level_state.json'
         self.backoff_delay = 5  # Start at 5 seconds
         self.max_backoff = 300  # Cap at 5 minutes (Oxigotchi standard)
 
@@ -126,6 +132,7 @@ class PwonagotchiOrchestrator:
             self.intelligence_log.append(intel.to_dict())
             if len(self.intelligence_log) > 1000:  # cap: keep newest 1000 records
                 self.intelligence_log = self.intelligence_log[-1000:]
+            self._award_xp(target)  # every successful scan earns XP
             self.last_scan = {"target": target, "module": module,
                               "status": "success", "service": data_payload["service_info"],
                               "port": data_payload["port"]}
@@ -134,6 +141,55 @@ class PwonagotchiOrchestrator:
             self.last_scan = {"target": target, "module": module,
                               "status": "error", "service": "", "port": 0}
             return {"status": "error", "message": f"Parse error: {output}"}
+
+    # ------------------------------------------------------- XP / leveling
+    XP_PER_SCAN = 10
+    XP_NEW_TARGET = 25
+
+    def _xp_for_level(self, level: int) -> int:
+        return 100 * level
+
+    def _award_xp(self, target: str):
+        st = self.level_state
+        gain = self.XP_PER_SCAN
+        if target not in st['seen_targets']:
+            st['seen_targets'].append(target)
+            gain += self.XP_NEW_TARGET
+            logger.info(f"New target discovered: {target} (+{self.XP_NEW_TARGET} bonus XP)")
+        st['xp'] += gain
+        st['total_awarded'] += gain
+        while st['xp'] >= self._xp_for_level(st['level']):
+            st['xp'] -= self._xp_for_level(st['level'])
+            st['level'] += 1
+            logger.info(f"*** LEVEL UP! level {st['level']} (total XP {st['total_awarded']}) ***")
+        self._save_level_state()
+
+    def _save_level_state(self):
+        try:
+            with open(self.level_file, 'w') as f:
+                json.dump(self.level_state, f, indent=2)
+        except Exception as e:
+            logger.error(f"Failed to save level state: {e}")
+
+    def _load_level_state(self):
+        try:
+            if os.path.exists(self.level_file):
+                with open(self.level_file) as f:
+                    st = json.load(f)
+                for k in ('xp', 'level', 'seen_targets', 'total_awarded'):
+                    if k in st:
+                        self.level_state[k] = st[k]
+                logger.info(f"Level state loaded: L{self.level_state['level']} "
+                            f"xp={self.level_state['xp']} "
+                            f"seen={len(self.level_state['seen_targets'])}")
+        except Exception as e:
+            logger.error(f"Failed to load level state: {e}")
+
+    def format_lvl_line(self) -> str:
+        st = self.level_state
+        need = self._xp_for_level(st['level'])
+        pct = int(100 * st['xp'] / need) if need else 0
+        return ('LVL%d %d%%' % (st['level'], min(pct, 100)))[:10]
 
     def format_crack_line(self) -> str:
         """Compact live status for the e-ink CRK line (lower-left).
@@ -172,6 +228,7 @@ class PwonagotchiOrchestrator:
                 logger.error(f"Failed to load history: {e}")
         else:
             logger.info("No history file found. Starting fresh intelligence state.")
+        self._load_level_state()
 
     async def save_intelligence_history(self):
         logger.info(f"Persisting {len(self.intelligence_log)} intelligence records to disk...")

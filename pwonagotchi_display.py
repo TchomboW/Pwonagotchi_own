@@ -35,8 +35,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger('pwonagotchi.display')
 
-VERSION = 'v1.4.0'
-VERSION_NUM = '1.4.0'
+VERSION = 'v1.5.0'
+VERSION_NUM = '1.5.0'
 MAX_CONSECUTIVE_FAILURES = 3
 OP_TIMEOUT = 35  # seconds per EPD op; driver ReadBusy times out at 30s
 
@@ -83,6 +83,8 @@ LAYOUT = {
     'status': (125, 20), 'status_max': 20,
     'shakes': (0, 109), 'mode': (225, 109),
     'crack': (2, 94),  # live CRK line, lower-left (production feature)
+    'memtemp': (2, 77),  # mem/cpu/freq/temp row (upstream memtemp plugin values)
+    'lvl': (100, 0),  # LVL+XP% slot, top-bar gap between APS and UP
 }
 # ui/fonts.py setup(10, 8, 10, 35, 25, 9) for waveshare2in13_V3
 FONT_SIZES = {'bold': 10, 'bold_small': 8, 'medium': 10, 'huge': 35,
@@ -146,6 +148,58 @@ def get_uptime():
         return ('%dd ' % days) + base if days else base
     except Exception:
         return '00:00:00'
+
+
+def _cpu_stat_snapshot():
+    with open('/proc/stat') as f:
+        return [int(x) for x in f.readline().split()[1:]]
+
+
+def get_memtemp():
+    """Live mem/cpu/freq/temp using the ORIGINAL pwnagotchi formulas
+    (pwnagotchi/__init__.py mem_usage/cpu_load/temperature + memtemp freq).
+    Compact display string; missing source renders as '--'.
+    mem: (Total-Free-Buffers-Cached-SReclaimable)/Total
+    cpu: /proc/stat busy/total over 0.1s diff (upstream cpu_load method)
+    freq: scaling_cur_freq kHz -> '1.0G'  temp: thermal_zone0 -> '39c'
+    """
+    vals = {'mem': '--', 'cpu': '--', 'freq': '--', 'temp': '--'}
+    try:
+        kb = {}
+        with open('/proc/meminfo') as fp:
+            for line in fp:
+                for k in ('MemTotal', 'MemFree', 'Buffers', 'Cached', 'SReclaimable'):
+                    if line.startswith(k + ':'):
+                        kb[k] = int(line.split()[1])
+        total = kb.get('MemTotal', 0)
+        if total:
+            avail = (kb.get('MemFree', 0) + kb.get('Buffers', 0) +
+                     kb.get('Cached', 0) + kb.get('SReclaimable', 0))
+            vals['mem'] = '%d%%' % int((total - avail) / total * 100)
+    except Exception:
+        pass
+    try:
+        s0 = _cpu_stat_snapshot()
+        time.sleep(0.1)
+        s1 = _cpu_stat_snapshot()
+        diff = [b - a for a, b in zip(s0, s1)]
+        idle = diff[3] + (diff[4] if len(diff) > 4 else 0)
+        tot = sum(diff)
+        if tot > 0:
+            vals['cpu'] = '%d%%' % int((tot - idle) / tot * 100)
+    except Exception:
+        pass
+    try:
+        with open('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq') as fp:
+            vals['freq'] = '%.1fG' % (float(fp.readline()) / 1000000)
+    except Exception:
+        pass
+    try:
+        with open('/sys/class/thermal/thermal_zone0/temp') as fp:
+            vals['temp'] = '%dc' % int(int(fp.read().strip()) / 1000)
+    except Exception:
+        pass
+    return 'm%s c%s f%s t%s' % (vals['mem'], vals['cpu'], vals['freq'], vals['temp'])
 
 
 # ---------------------------------------------------------------- display class
@@ -217,7 +271,8 @@ class PwonagotchiDisplay:
 
     def render_frame(self, epoch_count, network_status, scan_results,
                      battery_level=None, uptime=None, aps_count=None,
-                     channel=None, pwnd_count=None, crack_info=None):
+                     channel=None, pwnd_count=None, crack_info=None,
+                     lvl_info=None, memtemp=None):
         """Draw the original pwnagotchi 2.13in V3 status frame; return PIL image."""
         # Canvas is the LANDSCAPE layout size (250x122) - the driver
         # getbuffer() rotates it into the panel's 122x250 portrait RAM.
@@ -237,6 +292,12 @@ class PwonagotchiDisplay:
         aps_n = aps_count if aps_count is not None else 0
         self._labeled(d, LAYOUT['aps'], 'APS', '%d (00)' % aps_n, f_bold, f_med)
         self._labeled(d, LAYOUT['uptime'], 'UP', uptime or '00:00:00', f_bold, f_med)
+
+        # LVL + XP progress (top-bar gap). Level rules are OURS: neither
+        # evilsocket nor jayofelony ships a level system (verified by grep).
+        if lvl_info:
+            f_lvl = self._load_font(True, FONT_SIZES['bold_small'])
+            d.text(LAYOUT['lvl'], str(lvl_info)[:10], fill=0, font=f_lvl)
 
         # face: mood-based, authentic Unicode face strings (Huge font)
         moods = ACTIVE_MOODS if network_status == 'connected' else IDLE_MOODS
@@ -258,6 +319,13 @@ class PwonagotchiDisplay:
         for i, ln in enumerate(lines[:4]):
             d.text((st_x, st_y + i * STATUS_LINE_H), ln, fill=0, font=f_med)
 
+        # memtemp row: upstream memtemp.py values (labels dropped per that
+        # plugin design; m/c/f/t prefixes keep the 4 fields unambiguous)
+        if memtemp is None:
+            memtemp = get_memtemp()
+        f_mt = self._load_font(True, FONT_SIZES['bold_small'])
+        d.text(LAYOUT['memtemp'], str(memtemp)[:24], fill=0, font=f_mt)
+
         # CRK line: live scan status, lower-left (real orchestrator data —
         # the 'live crack' element; honest content, no fake animation)
         if crack_info:
@@ -272,7 +340,8 @@ class PwonagotchiDisplay:
 
     def update_status(self, epoch_count, network_status, scan_results,
                       battery_level=None, uptime=None, aps_count=None,
-                      channel=None, pwnd_count=None, crack_info=None):
+                      channel=None, pwnd_count=None, crack_info=None,
+                      lvl_info=None, memtemp=None):
         """Render + push one status frame via partial refresh (bounded)."""
         if self._dead:
             return False
@@ -281,7 +350,8 @@ class PwonagotchiDisplay:
         try:
             img = self.render_frame(epoch_count, network_status, scan_results,
                                     battery_level, uptime, aps_count,
-                                    channel, pwnd_count, crack_info)
+                                    channel, pwnd_count, crack_info,
+                                    lvl_info, memtemp)
 
             def do():
                 self.epd.displayPartial(self.epd.getbuffer(img))
@@ -318,7 +388,7 @@ if __name__ == '__main__':
             42, 'connected', '126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
             aps_count=126, channel='-', pwnd_count=9,
-            crack_info='CRK 1.174 SSH-OK n=12')
+            crack_info='CRK 1.174 SSH-OK n=12', lvl_info='LVL3 45%')
         preview.save('/tmp/pwo_preview.png')
         print('preview saved: /tmp/pwo_preview.png')
         # buffer sanity: 250x122 rotates to 122x250; PIL pads 122-bit rows
@@ -333,7 +403,7 @@ if __name__ == '__main__':
             epoch_count=42, network_status='connected', scan_results='126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
             aps_count=126, channel='-', pwnd_count=9,
-            crack_info='CRK 1.174 SSH-OK n=12')
+            crack_info='CRK 1.174 SSH-OK n=12', lvl_info='LVL3 45%')
         print('update ok=%s' % ok)
         display.shutdown()
     else:
