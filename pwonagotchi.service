@@ -1,0 +1,22 @@
+[Unit]
+Description=Pwonagotchi Intelligence Engine (Daemon Mode)
+After=network.target
+Wants=network-online.target
+
+[Service]
+TimeoutStartSec=300
+Type=exec
+User=root
+WorkingDirectory=/home/pi/Pwonagotchi_own
+Environment=PATH=/home/pi/Pwonagotchi_own/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 interface.py
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
