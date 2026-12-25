@@ -8,7 +8,9 @@
         "cycle_interval_seconds": 5,
         "history_file": "intelligence_accumulated.json",
         "seed_targets": [
-            "127.0.0.1"
+            "192.168.1.1",
+            "192.168.1.174",
+            "192.168.1.180"
         ]
     },
     "scanners": {

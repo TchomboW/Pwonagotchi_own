@@ -36,6 +36,7 @@ class PwonagotchiOrchestrator:
         self.active_interface = "unknown"
         self.intelligence_log = []
         self.crash_count = 0
+        self.last_scan = None  # live scan state for the e-ink CRK line
         self.backoff_delay = 5  # Start at 5 seconds
         self.max_backoff = 300  # Cap at 5 minutes (Oxigotchi standard)
 
@@ -56,6 +57,7 @@ class PwonagotchiOrchestrator:
 
             if process.returncode == 0:
                 self.crash_count = 0  # Reset backoff on success
+                self.backoff_delay = 5  # ...and decay the delay itself (was never reset: one miss escalated later scans to 80-300s)
                 return True, out
             else:
                 return False, f"{err} {out}".strip()
@@ -107,16 +109,57 @@ class PwonagotchiOrchestrator:
             return {"status": "error", "message": output}
 
         try:
-            parts = output.split("|")
+            # pwon_core emits JSON, e.g.:
+            # {"latency_ms":0,"success":true,"service_info":"SSH-2.0-OpenSSH_10.6","port":22}
+            data = json.loads(output)
             data_payload = {
-                "latency_ms": int(parts[1].split(":")[1]), 
-                "scanned": parts[2].split(":")[1].lower() == "true"
+                "latency_ms": int(data.get("latency_ms", -1)),
+                "scanned": bool(data.get("success", False)),
+                "service_info": str(data.get("service_info", "")),
+                "port": int(data.get("port", 0)),
             }
-            intel = IntelligenceResult(module, target, data_payload)
+            if not data_payload["scanned"]:
+                self.last_scan = {"target": target, "module": module,
+                                  "status": "miss", "service": "", "port": 0}
+                return {"status": "miss", "message": output}
+            intel = IntelligenceResult(module, target, data_payload, confidence=0.9)
             self.intelligence_log.append(intel.to_dict())
+            if len(self.intelligence_log) > 1000:  # cap: keep newest 1000 records
+                self.intelligence_log = self.intelligence_log[-1000:]
+            self.last_scan = {"target": target, "module": module,
+                              "status": "success", "service": data_payload["service_info"],
+                              "port": data_payload["port"]}
             return {"status": "success", **intel.to_dict()}
-        except (IndexError, ValueError):
+        except (json.JSONDecodeError, ValueError, TypeError, KeyError):
+            self.last_scan = {"target": target, "module": module,
+                              "status": "error", "service": "", "port": 0}
             return {"status": "error", "message": f"Parse error: {output}"}
+
+    def format_crack_line(self) -> str:
+        """Compact live status for the e-ink CRK line (lower-left).
+
+        Real data only: last probe target/result + persisted record count.
+        Capped at 22 chars to fit the lower-left zone (8px bold font).
+        """
+        n = len(self.intelligence_log)
+        ls = self.last_scan
+        if not ls:
+            return ('CRK boot n=%d' % n)[:22]
+        t = str(ls.get('target', '?'))
+        octets = t.split('.')
+        t2 = '.'.join(octets[-2:]) if len(octets) >= 2 else t
+        if ls.get('status') == 'success':
+            svc = str(ls.get('service', ''))
+            if 'SSH' in svc:
+                tag = 'SSH-OK'
+            elif svc:
+                tag = svc.split('-')[0][:6] + '-OK'
+            else:
+                tag = 'OK'
+            return ('CRK %s %s n=%d' % (t2, tag, n))[:22]
+        if ls.get('status') == 'miss':
+            return ('CRK %s miss n=%d' % (t2, n))[:22]
+        return ('CRK %s err n=%d' % (t2, n))[:22]
 
     async def load_intelligence_history(self):
         logger.info("Loading historical intelligence data...")

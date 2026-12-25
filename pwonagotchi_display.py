@@ -35,8 +35,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger('pwonagotchi.display')
 
-VERSION = 'v1.3.0'
-VERSION_NUM = '1.3.0'
+VERSION = 'v1.4.0'
+VERSION_NUM = '1.4.0'
 MAX_CONSECUTIVE_FAILURES = 3
 OP_TIMEOUT = 35  # seconds per EPD op; driver ReadBusy times out at 30s
 
@@ -82,6 +82,7 @@ LAYOUT = {
     'face': (0, 40), 'name': (5, 20),
     'status': (125, 20), 'status_max': 20,
     'shakes': (0, 109), 'mode': (225, 109),
+    'crack': (2, 94),  # live CRK line, lower-left (production feature)
 }
 # ui/fonts.py setup(10, 8, 10, 35, 25, 9) for waveshare2in13_V3
 FONT_SIZES = {'bold': 10, 'bold_small': 8, 'medium': 10, 'huge': 35,
@@ -216,7 +217,7 @@ class PwonagotchiDisplay:
 
     def render_frame(self, epoch_count, network_status, scan_results,
                      battery_level=None, uptime=None, aps_count=None,
-                     channel=None, pwnd_count=None):
+                     channel=None, pwnd_count=None, crack_info=None):
         """Draw the original pwnagotchi 2.13in V3 status frame; return PIL image."""
         # Canvas is the LANDSCAPE layout size (250x122) - the driver
         # getbuffer() rotates it into the panel's 122x250 portrait RAM.
@@ -257,6 +258,12 @@ class PwonagotchiDisplay:
         for i, ln in enumerate(lines[:4]):
             d.text((st_x, st_y + i * STATUS_LINE_H), ln, fill=0, font=f_med)
 
+        # CRK line: live scan status, lower-left (real orchestrator data —
+        # the 'live crack' element; honest content, no fake animation)
+        if crack_info:
+            f_crk = self._load_font(True, FONT_SIZES['bold_small'])
+            d.text(LAYOUT['crack'], str(crack_info)[:22], fill=0, font=f_crk)
+
         # bottom bar: PWND (shakes) + mode (view.py: both fonts.Bold)
         pwnd_n = pwnd_count if pwnd_count is not None else 0
         self._labeled(d, LAYOUT['shakes'], 'PWND ', '%d (00)' % pwnd_n, f_bold, f_med)
@@ -265,7 +272,7 @@ class PwonagotchiDisplay:
 
     def update_status(self, epoch_count, network_status, scan_results,
                       battery_level=None, uptime=None, aps_count=None,
-                      channel=None, pwnd_count=None):
+                      channel=None, pwnd_count=None, crack_info=None):
         """Render + push one status frame via partial refresh (bounded)."""
         if self._dead:
             return False
@@ -274,7 +281,7 @@ class PwonagotchiDisplay:
         try:
             img = self.render_frame(epoch_count, network_status, scan_results,
                                     battery_level, uptime, aps_count,
-                                    channel, pwnd_count)
+                                    channel, pwnd_count, crack_info)
 
             def do():
                 self.epd.displayPartial(self.epd.getbuffer(img))
@@ -310,7 +317,8 @@ if __name__ == '__main__':
         preview = display.render_frame(
             42, 'connected', '126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
-            aps_count=126, channel='-', pwnd_count=9)
+            aps_count=126, channel='-', pwnd_count=9,
+            crack_info='CRK 1.174 SSH-OK n=12')
         preview.save('/tmp/pwo_preview.png')
         print('preview saved: /tmp/pwo_preview.png')
         # buffer sanity: 250x122 rotates to 122x250; PIL pads 122-bit rows
@@ -324,7 +332,8 @@ if __name__ == '__main__':
         ok = display.update_status(
             epoch_count=42, network_status='connected', scan_results='126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
-            aps_count=126, channel='-', pwnd_count=9)
+            aps_count=126, channel='-', pwnd_count=9,
+            crack_info='CRK 1.174 SSH-OK n=12')
         print('update ok=%s' % ok)
         display.shutdown()
     else:
