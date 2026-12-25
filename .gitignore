@@ -29,3 +29,4 @@ Thumbs.db
 .env
 *.bak-*
 ._*
+level_state.json
