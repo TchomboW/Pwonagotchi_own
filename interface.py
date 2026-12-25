@@ -41,7 +41,14 @@ async def main_daemon():
     
     # Initialize display synchronously BEFORE async loop (avoids thread issues)
     display = PwonagotchiDisplay()
-    display_enabled = display.init()  # Synchronous init, no timeout issues
+    try:
+        display_enabled = await asyncio.wait_for(asyncio.to_thread(display.init), timeout=45)
+    except asyncio.TimeoutError:
+        logger.warning('Display init timed out - running headless')
+        display_enabled = False
+    except Exception as e:
+        logger.warning(f'Display init error: {e} - running headless')
+        display_enabled = False
     
     if display_enabled:
         logger.info('E-Ink display enabled')
@@ -76,13 +83,12 @@ async def main_daemon():
                 uptime = get_uptime()
                 network_status = 'connected' if orchestrator.active_interface != 'unknown' else 'disconnected'
                 
-                display.update_status(
-                    epoch_count=cycle_count,
-                    network_status=network_status,
-                    scan_results=f'{scan_count} scans',
-                    battery_level=battery,
-                    uptime=uptime
-                )
+                try:
+                    await asyncio.wait_for(asyncio.to_thread(
+                        display.update_status, cycle_count, network_status,
+                        f'{scan_count} scans', battery, uptime), timeout=45)
+                except asyncio.TimeoutError:
+                    logger.warning('Display update timed out - skipped')
             
             # Wait for next cycle or shutdown signal
             try:
