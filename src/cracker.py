@@ -10,11 +10,12 @@ Ported from the proven addon ecosystem (no reinvention):
     succeeds) and upload dedup persisted in state.
 
 Capture model (BCM43430/43436-safe, per core/networking.py philosophy):
-  time-sliced monitor windows on the WiFi client iface. The iface is briefly
-  released (nmcli disconnect), switched to monitor with VERIFIED transitions
-  (iw set type + iw info check), airodump-ng captures PASSIVELY (no deauth —
-  this is a home network), then managed mode + reconnect are restored and
-  verified. Channels rotate 1..13 window-over-window for fair coverage.
+  time-sliced monitor windows. Primary path adds a monitor virtual iface
+  (wlan0mon, airmon-ng convention) so the managed uplink is never torn
+  down; fallback type-switches the client iface itself with NM released
+  (managed no) and VERIFIED transitions (iw set type + iw info check).
+  airodump-ng captures PASSIVELY (no deauth — this is a home network).
+  Channels rotate 1..13 window-over-window for fair coverage.
 
 Honesty rules:
   - every number on the CRK line comes from tool output (handshake candidates
@@ -92,6 +93,7 @@ class CrackerManager:
 
         self.state = {"hs_total": 0, "key_total": 0, "windows": 0,
                       "last_capture_ts": 0, "last_crack_ts": 0,
+                      "last_window_start_ts": 0,
                       "last_channel": 0, "started_ts": int(time.time()),
                       "cracked": [], "uploads": []}
         self._task = None
@@ -177,7 +179,10 @@ class CrackerManager:
         if not self.enabled or not self.wordlists() or self.busy:
             return False
         now = time.time()
-        last = self.state.get("last_capture_ts") or 0
+        # gate on the last window START, not just successful captures —
+        # otherwise a run of failed windows storms the radio every cycle
+        last = max(self.state.get("last_capture_ts") or 0,
+                   self.state.get("last_window_start_ts") or 0)
         first_due = self.state.get("started_ts", now) + self.FIRST_WINDOW_DELAY
         if not last:
             return now >= first_due
@@ -187,6 +192,8 @@ class CrackerManager:
         """Fire a background capture+crack window. Call from async context."""
         if self.busy:
             return False
+        self.state["last_window_start_ts"] = int(time.time())
+        self.save_state()
         self._task = asyncio.ensure_future(self._window_runner())
         return True
 
@@ -271,34 +278,29 @@ class CrackerManager:
             return -1, str(e)
 
     async def _capture(self, channel):
-        """Time-sliced monitor window. Returns list of capture file paths."""
+        """Time-sliced monitor window. Returns list of capture file paths.
+
+        Primary path: add a monitor virtual iface (wlan0mon, airmon-ng
+        convention) — the managed iface is never touched, so the uplink and
+        engine keep working during capture; the vif is deleted afterward.
+        Fallback path: type-switch the managed iface itself (NM released via
+        'managed no'), verified, then restored — for drivers where vif
+        creation is unavailable.
+        """
         iw = self.tools["iw"]
         dump = self.tools["airodump"]
         prefix = os.path.join(
             self.workdir,
             time.strftime("cap_%Y%m%d_%H%M%S") + ".ch%02d" % channel)
 
-        restored = False
-        # 1. release the iface from managed duty
-        await self._run("nmcli", "dev", "disconnect", self.iface, timeout=20)
-        await self._run("ip", "link", "set", self.iface, "down", timeout=10)
-        # 2. monitor mode, verified
-        rc, _ = await self._run(iw, "dev", self.iface, "set", "type", "monitor",
-                                timeout=15)
-        if rc != 0:
-            logger.error("iw monitor switch failed (rc=%s) — aborting window", rc)
-            await self._restore()
+        mon = await self._monitor_iface(channel)
+        if mon is None:
             return []
-        rc, info = await self._run(iw, "dev", self.iface, "info", timeout=10)
-        if "monitor" not in info:
-            logger.error("iface not in monitor mode after switch — aborting")
-            await self._restore()
-            return []
-        await self._run("ip", "link", "set", self.iface, "up", timeout=10)
+        cap_iface, is_vif = mon
 
-        # 3. passive capture (no deauth — home network)
+        # passive capture (no deauth — home network)
         proc = await asyncio.create_subprocess_exec(
-            dump, self.iface, "--channel", str(channel),
+            dump, cap_iface, "--channel", str(channel),
             "-w", prefix, "--write-interval", "30", "-q",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL)
@@ -314,8 +316,11 @@ class CrackerManager:
                 except Exception:
                     pass
 
-        # 4. restore managed + reconnect, verified
-        await self._restore()
+        # teardown: delete the vif, or restore a switched iface
+        if is_vif:
+            await self._run(iw, "dev", cap_iface, "del", timeout=15)
+        else:
+            await self._restore()
 
         caps = sorted(glob.glob(prefix + "*.cap") + glob.glob(prefix + "*.pcap"))
         # drop empty captures
@@ -324,11 +329,65 @@ class CrackerManager:
                     [os.path.basename(c) for c in caps])
         return caps
 
+    async def _monitor_iface(self, channel):
+        """Put the radio in monitor mode on `channel`.
+
+        Returns (iface_name, is_virtual_vif) or None on failure. Tries the
+        non-disruptive vif path first, then the type-switch fallback.
+        """
+        iw = self.tools["iw"]
+        mon_name = self.iface + "mon"
+        # stale vif from a crashed window? clean it up first
+        await self._run(iw, "dev", mon_name, "del", timeout=10)
+        rc, out = await self._run(
+            iw, "dev", self.iface, "interface", "add", mon_name,
+            "type", "monitor", timeout=15)
+        if rc == 0:
+            rc2, out2 = await self._run(
+                iw, "dev", mon_name, "set", "channel", str(channel), timeout=10)
+            if rc2 == 0:
+                logger.info("monitor vif %s ready on channel %d", mon_name, channel)
+                return mon_name, True
+            logger.warning("vif channel %d failed (rc=%s: %s) — switch path",
+                           channel, rc2, out2[-200:])
+        else:
+            logger.warning("monitor vif creation failed (rc=%s: %s) — switch path",
+                           rc, out[-200:])
+        # fallback: type-switch the managed iface (NM released, verified)
+        await self._run(iw, "dev", mon_name, "del", timeout=10)
+        await self._run("nmcli", "dev", "disconnect", self.iface, timeout=20)
+        await self._run("nmcli", "dev", "set", self.iface, "managed", "no",
+                        timeout=10)
+        await self._run("ip", "link", "set", self.iface, "down", timeout=10)
+        for attempt in (1, 2, 3):
+            rc, out = await self._run(
+                iw, "dev", self.iface, "set", "type", "monitor", timeout=15)
+            if rc == 0:
+                break
+            logger.warning("iw monitor switch attempt %d failed (rc=%s: %s)",
+                           attempt, rc, out[-200:])
+            await asyncio.sleep(2)
+        else:
+            logger.error("iw monitor switch failed after 3 attempts — "
+                         "aborting window")
+            await self._restore()
+            return None
+        rc, info = await self._run(iw, "dev", self.iface, "info", timeout=10)
+        if "monitor" not in info:
+            logger.error("iface not in monitor mode after switch — aborting")
+            await self._restore()
+            return None
+        await self._run("ip", "link", "set", self.iface, "up", timeout=10)
+        await self._run(iw, "dev", self.iface, "set", "channel", str(channel),
+                        timeout=10)
+        return self.iface, False
+
     async def _restore(self):
         iw = self.tools["iw"]
         await self._run("ip", "link", "set", self.iface, "down", timeout=10)
         await self._run(iw, "dev", self.iface, "set", "type", "managed", timeout=15)
         await self._run("ip", "link", "set", self.iface, "up", timeout=10)
+        await self._run("nmcli", "dev", "set", self.iface, "managed", "yes", timeout=10)
         rc, out = await self._run("nmcli", "dev", "connect", self.iface, timeout=30)
         # verify association (up to ~20s)
         for _ in range(4):
