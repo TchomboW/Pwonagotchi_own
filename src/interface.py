@@ -43,6 +43,20 @@ class PwonagotchiOrchestrator:
         self.level_state = {'xp': 0, 'level': 1, 'seen_targets': [],
                             'total_awarded': 0}
         self.level_file = 'level_state.json'
+        # Real password cracking (v1.6): time-sliced passive monitor capture +
+        # local aircrack-ng (+ optional pwncrack.org cloud via PWN_PWNCRACK_KEY).
+        # Honest status only — falls back to the probe line when not ready.
+        try:
+            from .cracker import CrackerManager   # package context (daemon)
+        except ImportError:
+            from cracker import CrackerManager    # flat context (direct run)
+        self.cracker = CrackerManager(
+            iface=os.environ.get('PWN_CRACK_IFACE', 'wlan0'),
+            workdir=os.environ.get('PWN_CRACK_DIR', '/home/pi/pwn_crack'),
+            wordlist_dir=os.environ.get('PWN_WORDLIST_DIR', '/home/pi/wordlists'),
+        )
+        self.cracker.load_state()
+        logger.info(self.cracker.capability_summary())
         self.backoff_delay = 5  # Start at 5 seconds
         self.max_backoff = 300  # Cap at 5 minutes (Oxigotchi standard)
 
@@ -194,9 +208,15 @@ class PwonagotchiOrchestrator:
     def format_crack_line(self) -> str:
         """Compact live status for the e-ink CRK line (lower-left).
 
-        Real data only: last probe target/result + persisted record count.
+        v1.6: real crack status takes the slot when the cracker is armed
+        (tools + wordlists present); otherwise falls back to the legacy
+        probe line. Real data only either way — no invented numbers.
         Capped at 22 chars to fit the lower-left zone (8px bold font).
         """
+        if getattr(self, 'cracker', None) is not None:
+            crk = self.cracker.format_status()
+            if crk:
+                return crk[:22]
         n = len(self.intelligence_log)
         ls = self.last_scan
         if not ls:
@@ -240,6 +260,14 @@ class PwonagotchiOrchestrator:
             logger.error(f"Failed to save history: {e}")
 
     async def run_intelligence_cycle(self, seed_targets: list[str], iterations: int = 3):
+        # Cracker integration: fire a background capture window when due, and
+        # skip probes while a window is active (wlan0 sits in monitor mode).
+        if getattr(self, 'cracker', None) is not None:
+            if self.cracker.maybe_window_due():
+                self.cracker.start_window()
+            if self.cracker.busy:
+                logger.info("Cracker window active — skipping probes this cycle.")
+                return
         logger.info("STARTING ADVANCED INTELLIGENCE CYCLE")
         await self.get_network_state()
 
