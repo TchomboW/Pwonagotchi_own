@@ -35,8 +35,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger('pwonagotchi.display')
 
-VERSION = 'v1.5.0'
-VERSION_NUM = '1.5.0'
+VERSION = 'v1.5.1'
+VERSION_NUM = '1.5.1'
 MAX_CONSECUTIVE_FAILURES = 3
 OP_TIMEOUT = 35  # seconds per EPD op; driver ReadBusy times out at 30s
 
@@ -73,8 +73,8 @@ VOICE_LINES = [
 ]
 
 # waveshare2in13_V3.py layout() — exact coordinates (250x122 landscape).
-# NOTE: no CHG and no memtemp block on this panel — jay's 2.13 V3 layout
-# does not define them (faithful port, no reinvention).
+# NOTE: no CHG block on this panel — jay's 2.13 V3 layout does not define
+# it (faithful port). memtemp/lvl/crack are OUR additions (documented).
 LAYOUT = {
     'width': 250, 'height': 122,
     'channel': (0, 0), 'aps': (28, 0), 'uptime': (185, 0),
@@ -83,8 +83,9 @@ LAYOUT = {
     'status': (125, 20), 'status_max': 20,
     'shakes': (0, 109), 'mode': (225, 109),
     'crack': (2, 94),  # live CRK line, lower-left (production feature)
-    'memtemp': (2, 77),  # mem/cpu/freq/temp row (upstream memtemp plugin values)
-    'lvl': (100, 0),  # LVL+XP% slot, top-bar gap between APS and UP
+    'memtemp': (135, 77),  # right column: 9px clear of face ink (right edge
+    #  x126, bottom y82 — Pi-measured), 7.7px above CRK, ends x<=236 of 250
+    'lvl': (133, 0),  # fallback y-slot only; render right-aligns before UP
 }
 # ui/fonts.py setup(10, 8, 10, 35, 25, 9) for waveshare2in13_V3
 FONT_SIZES = {'bold': 10, 'bold_small': 8, 'medium': 10, 'huge': 35,
@@ -297,7 +298,11 @@ class PwonagotchiDisplay:
         # evilsocket nor jayofelony ships a level system (verified by grep).
         if lvl_info:
             f_lvl = self._load_font(True, FONT_SIZES['bold_small'])
-            d.text(LAYOUT['lvl'], str(lvl_info)[:10], fill=0, font=f_lvl)
+            lvl_txt = str(lvl_info)[:10]
+            # v1.5.1: right-align before UP (4px gap) — the fixed x100 slot
+            # collided with the APS value end (measured x102.1+). Width-aware.
+            lvl_x = LAYOUT['uptime'][0] - 4 - f_lvl.getlength(lvl_txt)
+            d.text((lvl_x, LAYOUT['lvl'][1]), lvl_txt, fill=0, font=f_lvl)
 
         # face: mood-based, authentic Unicode face strings (Huge font)
         moods = ACTIVE_MOODS if network_status == 'connected' else IDLE_MOODS
@@ -324,7 +329,7 @@ class PwonagotchiDisplay:
         if memtemp is None:
             memtemp = get_memtemp()
         f_mt = self._load_font(True, FONT_SIZES['bold_small'])
-        d.text(LAYOUT['memtemp'], str(memtemp)[:24], fill=0, font=f_mt)
+        d.text(LAYOUT['memtemp'], str(memtemp)[:22], fill=0, font=f_mt)
 
         # CRK line: live scan status, lower-left (real orchestrator data —
         # the 'live crack' element; honest content, no fake animation)
