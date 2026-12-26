@@ -588,7 +588,9 @@ mod packet {
             }
             let mut addr: sockaddr_ll = unsafe { mem::zeroed() };
             addr.sll_family = AF_PACKET as u16;
-            addr.sll_protocol = unsafe { libc::htons(ETH_P_ALL) };
+            // network byte order without libc::htons: the libc crate binds it safe on
+            // musl but unsafe on macOS; to_be() is the portable, safe equivalent.
+            addr.sll_protocol = ETH_P_ALL.to_be();
             addr.sll_ifindex = idx as c_int;
             addr.sll_halen = 0;
             let rc = unsafe {
