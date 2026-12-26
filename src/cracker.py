@@ -16,6 +16,10 @@ Capture model (BCM43430/43436-safe, per core/networking.py philosophy):
   (managed no) and VERIFIED transitions (iw set type + iw info check).
   airodump-ng captures PASSIVELY (no deauth — this is a home network).
   Channels rotate 1..13 window-over-window for fair coverage.
+  A startup iw-list capability check gates windows when the phy lacks
+  monitor mode (Pi Zero 2 W onboard BCM43436 on current RPi OS advertises
+  IBSS/managed/AP/P2P only): capture then needs a USB monitor-mode adapter
+  selected via PWN_CRACK_IFACE.
 
 Honesty rules:
   - every number on the CRK line comes from tool output (handshake candidates
@@ -90,6 +94,8 @@ class CrackerManager:
         self.tools = {k: _resolve(v) for k, v in _BIN_CANDIDATES.items()}
         self.enabled = bool(self.tools["aircrack"] and self.tools["airodump"]
                             and self.tools["hcx"])
+        self._monitor_ok = None   # lazy: checked at first capability_summary
+        self._mon_warned = False
 
         self.state = {"hs_total": 0, "key_total": 0, "windows": 0,
                       "last_capture_ts": 0, "last_crack_ts": 0,
@@ -130,15 +136,55 @@ class CrackerManager:
         except Exception as e:
             logger.error("Failed to save cracker state: %s", e)
 
+    def _check_monitor_support(self):
+        """True when the iface's phy advertises monitor mode (iw list).
+
+        The Pi Zero 2 W onboard BCM43436 does NOT on current Raspberry Pi
+        OS (modes: IBSS/managed/AP/P2P only, confirmed via iw list on the
+        device) — capture then requires a USB monitor-mode adapter selected
+        via PWN_CRACK_IFACE.
+        """
+        import re as _re
+        import subprocess
+        iw = self.tools["iw"]
+        if not iw:
+            return False
+        try:
+            dev = subprocess.run([iw, "dev", self.iface, "info"],
+                                 capture_output=True, text=True, timeout=10)
+            m = _re.search(r"wiphy (\d+)", dev.stdout)
+            if not m:
+                return False
+            phy = m.group(1)
+            lst = subprocess.run([iw, "list"], capture_output=True,
+                                 text=True, timeout=15)
+            parts = _re.split(r"(?m)^Wiphy phy", lst.stdout)
+            for part in parts[1:]:
+                num = part.split(":", 1)[0].strip()
+                if num != phy:
+                    continue
+                modes = _re.search(
+                    r"Supported interface modes:\n((?:\t+ \* .+\n)+)", part)
+                return bool(modes and _re.search(r"\*\s+monitor\b",
+                                                 modes.group(1)))
+            return False
+        except Exception as e:
+            logger.warning("monitor-support check failed: %s", e)
+            return False
+
     def capability_summary(self):
         t = self.tools
         wl = self.wordlists()
+        if self._monitor_ok is None:
+            self._monitor_ok = self._check_monitor_support()
         backend = "local"
         if self.cloud_key:
             backend = "local+cloud"
-        return ("Cracker: enabled=%s backend=%s aircrack=%s airodump=%s "
-                "hcx=%s iw=%s wordlists=%d%s" % (
-                    self.enabled, backend if self.enabled else "disabled",
+        mon = {True: "monitor-mode", False: "NO-MONITOR-HW",
+               None: "unknown"}[self._monitor_ok]
+        return ("Cracker: enabled=%s monitor=%s backend=%s aircrack=%s "
+                "airodump=%s hcx=%s iw=%s wordlists=%d%s" % (
+                    self.enabled, mon, backend if self.enabled else "disabled",
                     t["aircrack"] or "MISSING", t["airodump"] or "MISSING",
                     t["hcx"] or "MISSING", t["iw"] or "MISSING", len(wl),
                     "" if wl else " (NO WORDLISTS — seed /home/pi/wordlists/*.txt)"))
@@ -159,7 +205,8 @@ class CrackerManager:
 
         <=22 chars, 8px-bold zone. Real numbers only.
         """
-        if not self.enabled or not self.wordlists():
+        if (not self.enabled or not self.wordlists()
+                or self._monitor_ok is False):
             return None
         st = self.state
         if self.busy:
@@ -177,6 +224,16 @@ class CrackerManager:
     # ------------------------------------------------------------ scheduling
     def maybe_window_due(self):
         if not self.enabled or not self.wordlists() or self.busy:
+            return False
+        if self._monitor_ok is None:
+            self._monitor_ok = self._check_monitor_support()
+        if self._monitor_ok is False:
+            if not self._mon_warned:
+                self._mon_warned = True
+                logger.warning(
+                    "%s phy has no monitor mode — capture windows disabled; "
+                    "handshake capture needs a USB monitor-mode adapter "
+                    "(set PWN_CRACK_IFACE when plugged in)", self.iface)
             return False
         now = time.time()
         # gate on the last window START, not just successful captures —
