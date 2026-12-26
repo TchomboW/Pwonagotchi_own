@@ -1,5 +1,4 @@
 
-use std::time::Duration;
 use async_trait::async_trait;
 use crate::{Target, ScanResult, EngineError, Scanner, tcp_connect_with_timeout};
 
@@ -16,7 +15,7 @@ impl Scanner for SQLScanner {
         let default_ports = [3306, 5432, 1433, 27017]; // MySQL, PostgreSQL, MSSQL, MongoDB
         let mut results = Vec::new();
 
-        let timeout = Duration::from_secs(8);
+        let timeout = crate::probe_timeout();
 
         for &port in &default_ports {
             match tcp_connect_with_timeout(&host, port, timeout, 256).await {

@@ -13,6 +13,17 @@
             "192.168.1.180"
         ]
     },
+    "wifi": {
+        "enabled": true,
+        "monitor_iface": "",
+        "channels": "1-13",
+        "deauth": {
+            "enabled": false,
+            "count": 4,
+            "reason": 3,
+            "rssi_threshold": -60
+        }
+    },
     "scanners": {
         "ssh": {
             "username": "${PWN_SSH_USER}",

@@ -4,6 +4,7 @@ pub mod ssh_scanner;
 pub mod ftp_scanner;
 pub mod smb_scanner;
 pub mod sql_scanner;
+pub mod wifi80211;
 
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -111,6 +112,19 @@ pub trait WifiScanner {
 
 pub fn result_to_json(result: &ScanResult) -> String {
     serde_json::to_string(result).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Fail-fast TCP probe budget shared by the service scanners (ssh/ftp/smb/sql).
+/// Must stay well under the Python orchestrator's 10 s _get_with_retry window so
+/// dead hosts yield a clean ScanResult instead of an engine failure + retry storm.
+/// Override with PWN_PROBE_TIMEOUT_SECS (capped at 10 s).
+pub fn probe_timeout() -> Duration {
+    std::env::var("PWN_PROBE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .map(|v| Duration::from_secs(v.min(10)))
+        .unwrap_or(Duration::from_secs(3))
 }
 
 pub async fn tcp_connect_with_timeout(

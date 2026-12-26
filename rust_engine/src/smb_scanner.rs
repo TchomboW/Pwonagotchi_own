@@ -1,5 +1,4 @@
 
-use std::time::Duration;
 use async_trait::async_trait;
 use crate::{Target, ScanResult, EngineError, Scanner, tcp_connect_with_timeout};
 
@@ -14,7 +13,7 @@ impl Scanner for SMBScanner {
     async fn scan(&self, target: &Target) -> Result<ScanResult, EngineError> {
         let host = target.host();
         let port = target.port().unwrap_or(445);
-        let timeout = Duration::from_secs(10);
+        let timeout = crate::probe_timeout();
 
         // Try port 445 (SMBv2/v3) first, then 139 (SMBv1)
         let (latency, banner) = tcp_connect_with_timeout(&host, port, timeout, 256).await?;

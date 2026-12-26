@@ -14,7 +14,7 @@ impl SSHScanner {
         Self {
             username: username.to_string(),
             password: password.to_string(),
-            timeout: Duration::from_secs(10),
+            timeout: crate::probe_timeout(),
         }
     }
     fn default_port() -> u16 { 22 }

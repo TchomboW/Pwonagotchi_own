@@ -212,10 +212,11 @@ dependencies = [
 
 [[package]]
 name = "pwon_core"
-version = "0.2.0"
+version = "1.7.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "libc",
  "serde",
  "serde_json",
  "thiserror",

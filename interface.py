@@ -36,7 +36,7 @@ async def main_daemon():
     logger.info(f'Cycle interval: {cycle_interval}s')
     logger.info(f'Seed targets: {seed_targets}')
     
-    orchestrator = PwonagotchiOrchestrator(engine_path, history_file)
+    orchestrator = PwonagotchiOrchestrator(engine_path, history_file, config.get('wifi'))
     await orchestrator.load_intelligence_history()
     
     # Initialize display synchronously BEFORE async loop (avoids thread issues)
@@ -119,7 +119,7 @@ async def main_test():
     
     logger.info('Pwonagotchi_own — Running Test Cycle with Display')
     
-    orchestrator = PwonagotchiOrchestrator(engine_path, history_file)
+    orchestrator = PwonagotchiOrchestrator(engine_path, history_file, config.get('wifi'))
     await orchestrator.load_intelligence_history()
     await orchestrator.run_intelligence_cycle(seed_targets)
     await orchestrator.save_intelligence_history()
