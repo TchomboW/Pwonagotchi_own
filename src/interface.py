@@ -27,9 +27,10 @@ class PwonagotchiOrchestrator:
     Crash-resilient orchestrator bridging Python intelligence logic with the Rust core engine.
     Implements exponential backoff and subprocess timeouts similar to Oxigotchi/AngryOxide.
     """
-    def __init__(self, bin_path: str, history_file: str = "intelligence_accumulated.json"):
+    def __init__(self, bin_path: str, history_file: str = "intelligence_accumulated.json", wifi_config: dict = None):
         self.bin_path = os.path.abspath(bin_path)
         self.history_file = history_file
+        self.wifi_cfg = wifi_config or {}  # v1.7.0 native 802.11 config
         if not os.path.exists(self.bin_path):
             raise FileNotFoundError(f"Rust engine binary not found at {self.bin_path}")
         
@@ -259,6 +260,53 @@ class PwonagotchiOrchestrator:
         except Exception as e:
             logger.error(f"Failed to save history: {e}")
 
+    async def wifi_native_pass(self):
+        """v1.7.0: native 802.11 recon + gated deauth via pwon_core wifi.
+
+        Uses _execute directly (NOT _get_with_retry): IDLE / no-monitor-hardware
+        is a normal state on wlan0-only boards and must never count as an engine
+        failure. Passive recon runs each cycle; deauth fires for at most one AP
+        per cycle and only when wifi.deauth.enabled (default false — home APs
+        are never kicked unless explicitly opted in).
+        """
+        cfg = self.wifi_cfg
+        if not cfg.get('enabled', True):
+            return
+        iface = os.environ.get('PWN_CRACK_IFACE') or cfg.get('monitor_iface') or ''
+        if not iface:
+            return  # not configured — silent no-op, zero engine noise
+        chans = str(cfg.get('channels', '1-13'))
+        ok, out = await self._execute(["wifi", "native_scan", iface, chans], timeout=90)
+        if ok and out.startswith('IDLE|'):
+            logger.info(f"wifi native: {out[:120]}")
+            return
+        if not ok:
+            logger.warning(f"wifi native_scan failed: {out[:160]}")
+            return
+        aps = []
+        for line in out.splitlines():
+            if line.startswith('AP|'):
+                fields = dict(part.split(':', 1) for part in line.split('|')[1:] if ':' in part)
+                aps.append(fields)
+        logger.info(f"wifi native recon: {len(aps)} APs on {iface}")
+        de = cfg.get('deauth', {})
+        if de.get('enabled') and aps:
+            thr = int(de.get('rssi_threshold', -60))
+            for ap in aps:
+                try:
+                    rssi = int(ap.get('signal', -128))
+                except (TypeError, ValueError):
+                    continue
+                if rssi >= thr:
+                    bssid = ap.get('bssid', '')
+                    ok2, out2 = await self._execute(
+                        ["wifi", "deauth", iface, bssid, "broadcast",
+                         str(de.get('count', 4)), str(ap.get('ch', 1)),
+                         str(de.get('reason', 3))], timeout=30)
+                    logger.info(f"wifi deauth {bssid} rssi={rssi}: "
+                                f"{'ok' if ok2 else 'FAIL'} {out2[:100]}")
+                    break  # one AP per cycle: keep shared/home airtime calm
+
     async def run_intelligence_cycle(self, seed_targets: list[str], iterations: int = 3):
         # Cracker integration: fire a background capture window when due, and
         # skip probes while a window is active (wlan0 sits in monitor mode).
@@ -287,6 +335,9 @@ class PwonagotchiOrchestrator:
                 await asyncio.sleep(0.5)
             else:
                 logger.info("No actionable intelligence found.")
+
+        # ---- v1.7.0 native 802.11 pass (recon + gated deauth) ----
+        await self.wifi_native_pass()
 
         logger.info("INTELLIGENCE CYCLE COMPLETE")
 

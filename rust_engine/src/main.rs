@@ -58,7 +58,7 @@ async fn main() {
         // ---- WiFi module ----
         "wifi" => {
             if args.len() < 3 {
-                eprintln!("Usage: pwon_core wifi <scan|monitor_on|monitor_off|capture|stats> [args...]");
+                eprintln!("Usage: pwon_core wifi <scan|monitor_on|monitor_off|capture|stats|native_scan|deauth|native_capture> [args...]");
                 std::process::exit(1);
             }
             let subcmd = &args[2];
@@ -141,6 +141,91 @@ async fn main() {
                             eprintln!("FAILURE|error:{}", e);
                             std::process::exit(1);
                         }
+                    }
+                }
+                // ---- v1.7.0 native 802.11 data plane (AF_PACKET, monitor ifaces) ----
+                "native_scan" => {
+                    let chan_spec = args.get(4).map(|s| s.as_str()).unwrap_or("1-13");
+                    let channels = match pwon_core::wifi80211::parse_channels(chan_spec) {
+                        Ok(c) => c,
+                        Err(e) => { eprintln!("FAILURE|error:{}", e); std::process::exit(1); }
+                    };
+                    match pwon_core::wifi80211::recon(iface, &channels, std::time::Duration::from_millis(120)) {
+                        Ok(report) => {
+                            println!("SUCCESS|aps_detected:{}", report.count);
+                            for ap in &report.aps {
+                                println!(
+                                    "AP|bssid:{}|ssid:{}|ch:{}|signal:{}|enc:{}",
+                                    ap.bssid, ap.ssid, ap.channel,
+                                    ap.signal_dbm.map(|s| s.to_string()).unwrap_or_else(|| "?".to_string()),
+                                    ap.encryption
+                                );
+                            }
+                        }
+                        Err(e) if e.idle => { println!("IDLE|reason:{}", e.msg); }
+                        Err(e) => { eprintln!("FAILURE|error:{}", e.msg); std::process::exit(1); }
+                    }
+                }
+                "deauth" => {
+                    if args.len() < 5 {
+                        eprintln!("Usage: pwon_core wifi deauth <iface> <bssid> [client_mac|broadcast] [count] [channel] [reason]");
+                        std::process::exit(1);
+                    }
+                    let bssid = match pwon_core::wifi80211::parse_mac(&args[4]) {
+                        Some(b) => b,
+                        None => { eprintln!("FAILURE|error:invalid BSSID {}", args[4]); std::process::exit(1); }
+                    };
+                    let client = match args.get(5) {
+                        Some(c) if c != "broadcast" => match pwon_core::wifi80211::parse_mac(c) {
+                            Some(m) => Some(m),
+                            None => { eprintln!("FAILURE|error:invalid client MAC {}", c); std::process::exit(1); }
+                        },
+                        _ => None,
+                    };
+                    let count: u32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(4);
+                    let channel: u16 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(1);
+                    let reason: u16 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(3);
+                    match pwon_core::wifi80211::deauth(iface, &bssid, client.as_ref(), count, channel, reason) {
+                        Ok(rep) => println!("SUCCESS|deauth:{}|target:{}|sent:{}|channel:{}|reason:{}",
+                            rep.bssid, rep.target, rep.sent, rep.channel, rep.reason),
+                        Err(e) if e.idle => { println!("IDLE|reason:{}", e.msg); }
+                        Err(e) => { eprintln!("FAILURE|error:{}", e.msg); std::process::exit(1); }
+                    }
+                }
+                "native_capture" => {
+                    if args.len() < 7 {
+                        eprintln!("Usage: pwon_core wifi native_capture <iface> <bssid> <channel> <seconds> [client_mac|broadcast] [deauth_count] [reason] [outdir]");
+                        std::process::exit(1);
+                    }
+                    let bssid = match pwon_core::wifi80211::parse_mac(&args[4]) {
+                        Some(b) => b,
+                        None => { eprintln!("FAILURE|error:invalid BSSID {}", args[4]); std::process::exit(1); }
+                    };
+                    let channel: u16 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(1);
+                    let seconds: u64 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(30);
+                    let client = match args.get(7) {
+                        Some(c) if c != "broadcast" => match pwon_core::wifi80211::parse_mac(c) {
+                            Some(m) => Some(m),
+                            None => { eprintln!("FAILURE|error:invalid client MAC {}", c); std::process::exit(1); }
+                        },
+                        _ => None,
+                    };
+                    let deauth_count: u32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let reason: u16 = args.get(9).and_then(|s| s.parse().ok()).unwrap_or(3);
+                    let outdir = args.get(10).map(|s| s.as_str()).unwrap_or("/tmp");
+                    match pwon_core::wifi80211::capture(iface, Some(&bssid), client.as_ref(), channel, seconds,
+                                                         deauth_count > 0, deauth_count, reason, outdir) {
+                        Ok(rep) => {
+                            let got = rep.handshake_complete || rep.eapol_frames > 0;
+                            println!("SUCCESS|handshake_captured:{}", got);
+                            println!("CAPTURE|bssid:{}|file:{}|keys:{}|eapol:{}|deauth:{}|complete:{}",
+                                rep.bssid.as_deref().unwrap_or("?"),
+                                rep.pcap.as_deref().unwrap_or("none"),
+                                rep.keys_seen.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(""),
+                                rep.eapol_frames, rep.deauth_sent, rep.handshake_complete);
+                        }
+                        Err(e) if e.idle => { println!("IDLE|reason:{}", e.msg); }
+                        Err(e) => { eprintln!("FAILURE|error:{}", e.msg); std::process::exit(1); }
                     }
                 }
                 _ => {

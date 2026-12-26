@@ -1,5 +1,4 @@
 
-use std::time::Duration;
 use async_trait::async_trait;
 use crate::{Target, ScanResult, EngineError, Scanner, tcp_connect_with_timeout};
 
@@ -22,7 +21,7 @@ impl Scanner for FTPScanner {
     async fn scan(&self, target: &Target) -> Result<ScanResult, EngineError> {
         let host = target.host();
         let port = target.port().unwrap_or(21);
-        let timeout = Duration::from_secs(10);
+        let timeout = crate::probe_timeout();
 
         let (latency, banner) = tcp_connect_with_timeout(&host, port, timeout, 512).await?;
 

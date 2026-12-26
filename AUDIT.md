@@ -8,6 +8,18 @@
 
 ---
 
+## 0. Update Log
+
+### 2026-12-26 — v1.7.0 "wifi-native" (resolves 3× 🔴 HIGH gaps)
+
+| Gap (section 2) | Resolution |
+|---|---|
+| Rust scanners are stubs / 10 s hangs | Scanners do real TCP+banner probes; added shared `probe_timeout()` (default 3 s, `PWN_PROBE_TIMEOUT_SECS` override) so dead hosts return clean `ScanResult`s inside the orchestrator's 10 s window — kills the `engine failed` retry storm. |
+| No real 802.11 WiFi scanning | New `rust_engine/src/wifi80211.rs`: AF_PACKET monitor capture, channel hop, radiotap/beacon/probe parsing, EAPOL M1–M4 classification → pcap (DLT 127), native deauth injection (mgmt type 0 / subtype 12, directed + broadcast), `iw` control plane. CLI: `wifi native_scan / deauth / native_capture`. 14 unit tests. Active features require a monitor-mode USB adapter (`PWN_CRACK_IFACE`); passive path degrades to `IDLE` on wlan0-only boards. |
+| No bettercap integration | Chosen path: native Rust 802.11 instead of bettercap dependency (deauth parity with `agent.py:540` without the Go runtime). bettercap remains an optional external tool. |
+
+Gated deauth wiring: `config.json → wifi.deauth.enabled` (default **false**), one AP per cycle, RSSI-thresholded, via `src/interface.py::wifi_native_pass` (uses `_execute`, never counts IDLE as engine failure).
+
 ## 1. Executive Summary
 
 Pwonagotchi_own is a **Rust + Python hybrid** autonomous Wi-Fi intelligence agent, diverging from the traditional
