@@ -1,329 +1,265 @@
-# 🐉 Pwonagotchi_own (Pi Zero W Optimized Edition)
+# 🐉 Pwonagotchi_own
 
-> **Autonomous Wi-Fi Intelligence Agent — Rust + Python Hybrid Architecture**
-> Optimized for Raspberry Pi Zero W / Zero 2 W running 64-bit Raspberry Pi OS (Bookworm)
+> **Autonomous Wi-Fi reconnaissance agent — Rust engine + Python orchestrator.**
+> Built for the Raspberry Pi Zero W / Zero 2 W on 64-bit Raspberry Pi OS.
 
-## ⚖️ License & Attribution
-
-This project is a high-performance, optimized evolution of the **Bjorn** ecosystem.
-All original credit for the foundational code, core-logic, and concept goes to the **infinition/Bjorn** project.
-The original Bjorn license is included in the `LICENSE` file.
-
-**Fork lineage:** Pwonagotchi_own diverges from the standard Pwnagotchi (evilsocket → jayofelony) lineage
-by replacing the Python+Go+bettercap stack with a purpose-built Rust engine + Python intelligence orchestrator,
-drawing architectural inspiration from [Oxigotchi](https://github.com/CoderFX/oxigotchi) (100% Rust, zero-crash firmware patching)
-and [AngryOxide](https://github.com/Ragnt/AngryOxide) (validated capture pipeline).
+A hobby project that pairs a small, memory-safe **Rust** engine (`pwon_core`) for
+packet-level Wi-Fi work with a lightweight **Python** orchestrator for the agent
+loop, state, and display. It takes inspiration from the **Pwnagotchi** ecosystem but replaces the Python + Go +
+bettercap stack with a native Rust core.
 
 ---
 
-## 🔭 Project Overview
+## ⚠️ Authorized use only
 
-`Pwonagotchi_own` is a high-performance evolution of the original Pwnagotchi ecosystem. This version is precision-tuned
-for the **Raspberry Pi Zero W / Zero 2 W** running 64-bit OS. It focuses on intelligent reconnaissance, automated
-signal intelligence, and extreme resource efficiency.
+This tool can put a Wi-Fi adapter into monitor mode, **capture WPA handshakes**, and
+**send deauthentication frames**. Doing that to networks you do not own or lack written
+permission to test is illegal in most countries.
 
-### 🌟 Key Technical Upgrades:
-
-| Feature | Stock Pwnagotchi | Pwonagotchi_own |
-|---------|-----------------|----------------|
-| Core engine | Python + Go (bettercap) | Rust (`pwon_core`) + Python orchestrator |
-| Memory footprint | ~80 MB | ~20 MB (target) |
-| Capture validation | Requires post-processing (hashie-clean) | Planned: validated, hashcat-ready captures |
-| Firmware crash resilience | Crashes every 2–5 min (BCM43436) | Planned: 6-layer self-healing watchdog |
-| Language | Python + Go | Rust + Python (async) |
-| Binary size | 150MB+ | ~5 MB (Rust release build) |
-| SD card protection | Writes every capture | Planned: tmpfs capture pipeline |
-
-### Architecture Highlights:
-- **Optimized Rust Core**: `rust_engine` with trimmed `tokio` features to reduce binary size and memory footprint
-- **Unified Async Architecture**: Async/sync mismatches resolved across Python orchestrator and Rust subprocess runtime
-- **Survival Protocols**: Built-in Circuit Breaker logic to prevent system crashes during resource spikes on single-core CPU
-- **Externalized Configuration**: Credentials managed via environment variables (`.env` file), never committed to source
-- **Memory-Efficient Data**: Lightweight Python orchestration using standard library tools
+- Use it **only** on your own networks, or ones you are explicitly authorized to assess.
+- Deauth is **disabled by default** (`deauth.enabled: false`) — keep it off unless you are
+  testing your own access point.
+- You are responsible for how you use it. The authors accept no liability for misuse.
 
 ---
 
-## 🏗️ Core Architecture
+## Status: what works today
+
+This is an early-stage project. Be clear-eyed about what is real versus planned.
+
+**✅ Working now**
+- **Rust engine (`pwon_core`)** — builds clean (release ≈ **1.4 MB** binary), 14 unit tests pass.
+- **Native 802.11** — monitor-mode toggle, passive AP scan, WPA handshake capture, and
+  deauth injection via raw `AF_PACKET` sockets with a radiotap/EAPOL parser.
+- **TCP service detection** — SSH / FTP / SMB / SQL **banner grabbing** (connect, read banner,
+  identify the service). *Note: these detect services only; the credential fields in config are
+  not yet used to authenticate.*
+- **Python orchestrator** — async agent loop, event bus, pluggable cognitive cycles
+  (network observer, visualizer), swappable profiles (Stealth), and JSON-based memory.
+- **e-ink display controller** for headless Pi status output.
+
+**🧭 Planned / not yet built**
+- Capture validation (hashcat-ready output), tmpfs capture pipeline (SD-card wear protection),
+  self-healing watchdog, web dashboard, Bluetooth cycles, and a reinforcement-learning reward
+  loop. See the [Roadmap](#roadmap).
+
+---
+
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────┐
-│  IntelligenceAgent (Python Async Loop)           │
-│  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ │
-│  │ Network     │ │ Visualizer  │ │ Future:    │ │
-│  │ Observer    │ │ Cycle       │ │ BT Cycle   │ │
-│  └──────┬──────┘ └──────┬──────┘ └─────┬──────┘ │
-│         │               │              │        │
-│  ┌──────▼──────────────▼──────────────▼──────┐  │
-│  │         EventBus (async pub/sub)           │  │
-│  └──────┬─────────────────────────────────────┘  │
-│         │                                       │
-│  ┌──────▼─────────────────────────────────────┐  │
-│  │     EngineOrchestrator (module registry)    │  │
-│  │  ┌───────────┐ ┌──────────┐ ┌───────────┐ │  │
-│  │  │Networking │ │Hardware  │ │ State    │ │  │
-│  │  │Manager    │ │Controller│ │ Manager  │ │  │
-│  │  └────┬──────┘ └──────────┘ └───────────┘ │  │
-│  └───────┼─────────────────────────────────────┘  │
-└──────────┼────────────────────────────────────────┘
-           │ subprocess (JSON IPC)
-   ┌───────▼────────┐
-   │  pwon_core     │  ← Rust Engine (tokio async)
-   │  (Rust Binary) │
-   │  ┌──────────┐  │
-   │  │ Scanners │  │  SSH / FTP / SMB / SQL
-   │  │ Network  │  │  WiFi / Ethernet toggle
-   │  │ Manager  │  │
-   │  └──────────┘  │
+│  IntelligenceAgent (Python async loop)           │
+│  ┌─────────────┐ ┌─────────────┐ ┌────────────┐  │
+│  │ Network     │ │ Visualizer  │ │ Future:    │  │
+│  │ Observer    │ │ Cycle       │ │ BT Cycle   │  │
+│  └──────┬──────┘ └──────┬──────┘ └─────┬──────┘  │
+│  ┌──────▼────────────────▼──────────────▼──────┐  │
+│  │           EventBus (async pub/sub)           │  │
+│  └──────┬───────────────────────────────────────┘  │
+│  ┌──────▼───────────────────────────────────────┐  │
+│  │      EngineOrchestrator (module registry)     │  │
+│  │   Networking · Hardware · State managers      │  │
+│  └──────┬───────────────────────────────────────┘  │
+└─────────┼──────────────────────────────────────────┘
+          │ subprocess (line-based JSON IPC)
+   ┌──────▼─────────┐
+   │   pwon_core    │  ← Rust engine (tokio async)
+   │  802.11 · scan │     native Wi-Fi, SSH/FTP/SMB/SQL detect,
+   │  net manager   │     Wi-Fi/Ethernet toggle
    └────────────────┘
 ```
 
-### Component Breakdown:
-
-1. **Rust Engine (`rust_engine/`)**: Memory-safe Rust crate handling network scanning, service detection, and low-level connectivity. Built with `--release` optimization.
-2. **Intelligence Orchestrator (`core/` & `intelligence/`)**: Python 3.12+ async framework managing cognitive cycles, event-driven reactivity, and state persistence.
-3. **Hardware Abstraction (`core/hardware/`)**: GPIO-based peripherals (e-ink display, status LEDs, input buttons) optimized for Pi Zero W.
-4. **Memory System (`intelligence/memory/`)**: Persistent JSON-based state management with hot-reload capability.
-5. **Profiles System (`intelligence/profiles/`)**: Swappable intelligence profiles (e.g., Stealth mode) that reconfigure all cycle parameters atomically.
+- **`rust_engine/`** — the `pwon_core` crate: Wi-Fi, service detection, network management.
+- **`core/`** — orchestrator, event bus, networking (nmcli/ip), and hardware drivers.
+- **`intelligence/`** — the agent loop, cognitive cycles, profiles, and persistent memory.
 
 ---
 
-## 🚀 Installation & Deployment
+## Quick start
 
-> 🍓 **Raspberry Pi Zero 2 W?** Follow **[PI_SETUP.md](PI_SETUP.md)** — a staged install-and-test guide covering the 512 MB build fix, the required monitor-mode USB adapter, and own-AP-only Wi-Fi testing.
+### On a Raspberry Pi Zero 2 W
 
-### System Requirements
+Follow **[PI_SETUP.md](PI_SETUP.md)** — a staged install-and-test guide that covers the
+512 MB-RAM build workaround, the required monitor-mode USB adapter (the onboard chip can't
+inject), and own-AP-only testing.
 
-| Requirement | Minimum | Recommended |
-|------------|---------|-------------|
-| Hardware | Raspberry Pi Zero W | Raspberry Pi Zero 2 W (2024) |
-| OS | Raspberry Pi OS Bookworm 64-bit (Debian 12) | Bookworm Lite 64-bit, Kernel 6.6+ |
-| SD Card | 16 GB (Class 10) | 32 GB (UHS-I) |
-| Display | None (headless) | Waveshare 2.13"” V2 e-ink |
-| Rust | 1.70+ | 1.75+ (stable) |
-| Python | 3.11 | 3.12 |
-
-> **Note:** 32-bit OS is **NOT** supported. Pwonagotchi_own requires 64-bit ARM (`aarch64`).
-
-### Option A: One-Command Automatic Install
+### Development build (any 64-bit Linux)
 
 ```bash
-curl https://raw.githubusercontent.com/TchomboW/Pwonagotchi_own/main/quick_setup.sh | bash
-```
-
-### Option B: Manual Step-by-Step Setup
-
-```bash
-# 1. Update system
-sudo apt update && sudo apt upgrade -y
+# Dependencies (Debian/Ubuntu)
+sudo apt update
 sudo apt install -y git build-essential pkg-config libssl-dev python3-venv python3-pip
 
-# 2. Install Rust
-if ! command -v rustc &> /dev/null;
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-    source ~/.cargo/env
+# Rust (if not already installed)
+if ! command -v rustc >/dev/null 2>&1; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  source "$HOME/.cargo/env"
 fi
 
-# 3. Clone & setup
+# Clone and build
 git clone https://github.com/TchomboW/Pwonagotchi_own.git
 cd Pwonagotchi_own
+cargo build --release --manifest-path rust_engine/Cargo.toml
 
-# 4. Python environment
-python3 -m venv venv
-source venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
+# Python environment
+python3 -m venv venv && source venv/bin/activate
+pip install --upgrade pip && pip install -r requirements.txt
 
-# 5. Configure (COPY EXAMPLE — NEVER COMMIT REAL creds)
+# Configure (copy the templates — never commit the real files)
 cp config.json.example config.json
-nano config.json  # Edit with your settings
+cp .env.example .env            # optional: credentials for service checks
 
-# 6. (Optional) Set credentials via .env
-cp .env.example .env
-nano .env  # Add real credentials here (gitignored)
-
-# 7. Build Rust engine
-cd rust_engine && cargo build --release && cd ..
-
-# 8. Run
+# Run the orchestrator
 python3 interface.py
 ```
 
-### Option C: Docker (Host Machine Development)
+There is also a convenience installer, `quick_setup.sh`, which performs the apt/Rust/clone/build
+steps above. Read it before running it:
 
 ```bash
-docker build -t pwonagotchi .
-docker run --rm --network host pwonagotchi
+bash quick_setup.sh
 ```
 
 ---
 
-## ⚙️ Configuration
+## Using the Rust engine directly
 
-### Environment Variables (Recommended)
+`pwon_core` is a CLI the orchestrator drives over a subprocess, but you can run it by hand.
+Monitor-mode and capture commands need `sudo` and a capable adapter.
 
-Create a `.env` file (gitignored) with credentials:
+```bash
+BIN=rust_engine/target/release/pwon_core
 
-```env
-SSH_USER=root
-SSH_PASS=your_password
-FTP_USER=ftp
-FTP_PASS=your_password
-SMB_USER=admin
-SMB_PASS=your_password
-SQL_USER=sa
-SQL_PASS=your_password
+# Service detection (banner grab) against a host you own
+$BIN ssh 192.168.1.10
+$BIN sql 192.168.1.10
+
+# Wi-Fi (replace wlan1 with your monitor-capable adapter)
+sudo $BIN wifi monitor_on  wlan1
+sudo $BIN wifi native_scan wlan1 1-13                 # passive AP scan, channels 1-13
+sudo $BIN wifi native_capture wlan1 <YOUR_BSSID> 6 30 # capture handshake on ch 6 for 30s
+sudo $BIN wifi monitor_off wlan1
 ```
 
-### config.json Structure
-
-```json
-{
-    "engine": {
-        "rust_binary_path": "rust_engine/target/release/pwon_core",
-        "subprocess_timeout_seconds": 30,
-        "max_crash_retries": 5
-    },
-    "intelligence": {
-        "cycle_interval_seconds": 5,
-        "history_file": "intelligence_accumulated.json",
-        "seed_targets": ["127.0.0.1"]
-    },
-    "scanners": {
-        "ssh": { "username": "${SSH_USER}", "password": "${SSH_PASS}" },
-        "ftp": { "username": "${FTP_USER}", "password": "${FTP_PASS}" },
-        "smb": { "username": "${SMB_USER}", "password": "${SMB_PASS}" },
-        "sql": { "username": "${SQL_USER}", "password": "${SQL_PASS}" }
-    },
-    "logging": { "level": "INFO", "file": null }
-}
-```
-
-> **Security:** Never commit `config.json` or `.env` to Git. They are in `.gitignore`.
-
-### Intelligence Profiles
-
-| Profile | Description | Use Case |
-|---------|-------------|----------|
-| `Stealth` | Low-footprint, minimal noise | Covert reconnaissance |
-| *(Default)* | Standard balancing | General-purpose scanning |
-| *(Planned: Aggressive)* | Maximum scan rate | Open test environments |
-| *(Planned: RAGE)* | WiFi monitor + active attacks | Oxigotchi-style wardriving |
+> Only point capture/deauth at an access point you own or are authorized to test.
 
 ---
 
-## 📡 Ecosystem Context (2025–2026)
+## Configuration
 
-The Pwnagotchi ecosystem has evolved significantly. Here's how Pwonagotchi_own fits:
+Two templates are provided; copy each to its real (gitignored) name and edit:
 
-| Project | Status | Approach | Notes |
-|---------|--------|----------|-------|
-| **evilsocket/pwnagotchi** | ❌ Archived (v1.5.5) | Python + bettercap | Original, abandoned |
-| **jayofelony/pwnagotchi** | ✅ Active (v2.9.5.8) | Python + bettercap | Most active fork, 64-bit only |
-| **infinition/Bjorn** | ✅ Active | Python + bettercap | Friendly fork, e-ink focus |
-| **CoderFX/oxigotchi** | ✅ Active (v3.0) | **100% Rust + AngryOxide** | Zero crashes, firmware-patched, the gold standard |
-| **Ragnt/AngryOxide** | ✅ Active | Rust 802.11 engine | Purpose-built WiFi attack tool, validated captures |
-| **Pwonagotchi_own** | 🔥 This repo | **Rust + Python hybrid** | Bridges Bjorn AI with Rust performance |
+- **`config.json`** (from `config.json.example`) — engine paths, cycle interval, seed targets,
+  and per-service settings. Replace the `TARGET_IP_HERE` and `YOUR_USERNAME`/`YOUR_PASSWORD`
+  placeholders.
+- **`.env`** (from `.env.example`) — `PWN_`-prefixed credentials (`PWN_SSH_USER`, `PWN_SSH_PASS`,
+  …) kept out of `config.json`.
 
-### What Pwonagotchi_own Learns from the Ecosystem:
+**Never commit `config.json` or `.env`.** Both are in `.gitignore`, along with `*.key`, `*.pem`,
+and build artifacts.
 
-1. **Firmware crash prevention** (Oxigotchi): 6-layer self-healing with DWT hardware watchpoints — *planned integration*
-2. **AngryOxide integration**: Replace placeholder scanners with real 802.11 attack engine — *planned*
-3. **tmpfs capture pipeline**: Protect SD card from write wear — *planned*
-4. **Bluetooth offensive capabilities**: BT tethering + attack modes — *future cycle*
-5. **Web dashboard**: Remote monitoring — *planned*
+### Profiles
+
+| Profile | Description |
+|---------|-------------|
+| **Default** | Balanced general-purpose scanning |
+| **Stealth** | Low-footprint, minimal noise |
 
 ---
 
-## 🔧 Development
-
-### Project Structure
+## Project structure
 
 ```
-├── core/                     # Core subsystems
-│   ├── hardware/            # GPIO, display, LED, button drivers
-│   ├── orchestration/       # Engine orchestrator (module registry)
-│   ├── event_bus.py         # Async pub/sub event bus
-│   └── networking.py        # nmcli/ip-based network management
-├── intelligence/            # AI/agent layer
-│   ├── agent.py             # IntelligenceAgent (pulse loop)
-│   ├── cycles/              # Cognitive cycles (observe → reflect)
-│   ├── memory/              # Persistent state management
-│   └── profiles/            # Swappable behavior profiles
-├── rust_engine/             # Rust engine (pwon_core)
-│   ├── src/
-│   │   ├── main.rs          # CLI entrypoint
-│   │   ├── lib.rs           # Scanner trait, Target types
-│   │   ├── ssh_scanner.rs   # SSH service detection
-│   │   ├── ftp_scanner.rs   # FTP service detection
-│   │   ├── smb_scanner.rs   # SMB/CIFS service detection
-│   │   ├── sql_scanner.rs   # SQL service detection
-│   │   └── network_manager.rs # WiFi/Ethernet toggle
-│   └── Cargo.toml
-├── config.json.example      # Configuration template
-├── .env.example             # Environment variable template
-├── interface.py             # Root entrypoint
-├── quick_setup.sh           # Automated installer
-└── requirements.txt         # Python dependencies
+├── core/                     # Orchestrator, event bus, networking, hardware
+│   ├── hardware/             # Display + peripheral controllers
+│   ├── orchestration/        # Engine orchestrator (module registry)
+│   ├── event_bus.py          # Async pub/sub
+│   └── networking.py         # nmcli/ip network management
+├── intelligence/             # Agent layer
+│   ├── agent.py              # IntelligenceAgent (main loop)
+│   ├── cycles/               # Cognitive cycles (observe → reflect)
+│   ├── profiles/             # Swappable behavior profiles
+│   └── memory/               # Persistent JSON state
+├── rust_engine/              # pwon_core crate
+│   └── src/
+│       ├── main.rs           # CLI dispatch
+│       ├── lib.rs            # Scanner trait + shared types
+│       ├── wifi80211.rs      # Native 802.11: scan, capture, deauth
+│       ├── wifi_scanner.rs   # iw/tcpdump-based Wi-Fi helpers
+│       ├── {ssh,ftp,smb,sql}_scanner.rs  # TCP service detection
+│       └── network_manager.rs
+├── interface.py              # Entry point
+├── quick_setup.sh            # Convenience installer
+├── config.json.example       # Config template
+├── .env.example              # Credentials template
+└── requirements.txt          # Python deps (Pillow only; stdlib otherwise)
 ```
 
-### Adding a New Scanner (Rust)
+### Extending it
 
-1. Create `rust_engine/src/<service>_scanner.rs`
-2. Implement the `Scanner` trait from `lib.rs`
-3. Expose the module in `lib.rs` and `main.rs`
-4. Rebuild: `cd rust_engine && cargo build --release`
-
-### Adding a New Intelligence Cycle (Python)
-
-1. Create `intelligence/cycles/<name>_cycle.py`
-2. Extend `BaseIntelligenceCycle`
-3. Implement `observe()` and `reflect()`
-4. Register in the agent via `agent.add_cycle(new_cycle)`
-
-### Adding a New Profile
-
-1. Create `intelligence/profiles/<name>.py`
-2. Extend `BaseProfile`
-3. Implement `get_parameters() → dict`
-4. Load with `agent.load_profile(YourProfileClass)`
+- **New Rust scanner:** add `rust_engine/src/<svc>_scanner.rs`, implement the `Scanner` trait
+  from `lib.rs`, wire it into `lib.rs` and `main.rs`, then rebuild.
+- **New cognitive cycle:** add `intelligence/cycles/<name>_cycle.py`, extend `BaseIntelligenceCycle`,
+  implement `observe()`/`reflect()`, and register it with `agent.add_cycle(...)`.
+- **New profile:** add `intelligence/profiles/<name>.py`, extend `BaseProfile`, implement
+  `get_parameters()`.
 
 ---
 
-## 🛡️ Security Notes
+## Requirements
 
-- **Never commit `config.json`** — it contains scanner credentials
-- **Use `.env` for secrets** — automatically gitignored
-- **The `.gitignore` blocks**: `config.json`, `.env`, `*.key`, `*.pem`, compiled artifacts
-- **Hardcoded credentials removed** — Rust scanners now read from config at runtime
+| | Minimum | Recommended |
+|---|---|---|
+| Hardware | Pi Zero W | Pi Zero 2 W |
+| OS | Raspberry Pi OS 64-bit (Bookworm) | Bookworm Lite 64-bit or newer |
+| Wi-Fi capture | — | USB adapter with monitor mode + injection (e.g. AR9271, MT7612U, RTL8812AU) |
+| Rust | 1.75+ (stable) | latest stable |
+| Python | 3.11 | 3.12 |
 
----
-
-## 📈 Roadmap
-
-| Priority | Feature | Status | Ecosystem Inspiration |
-|----------|---------|--------|----------------------|
-| P0 | Real 802.11 WiFi scanning (AngryOxide integration) | Planned | Oxigotchi, AngryOxide |
-| P0 | tmpfs capture pipeline (SD card protection) | Planned | Oxigotchi |
-| P0 | Self-healing watchdog (6 recovery layers) | Planned | Oxigotchi v3.0 |
-| P1 | Web dashboard for remote monitoring | Planned | Stock Pwnagotchi |
-| P1 | Aggressive / RAGE intelligence profiles | Planned | Oxigotchi modes |
-| P1 | Bluetooth tethering + offensive cycles | Planned | jayofelony bt-tether |
-| P2 | Reinforcement learning (A2C) reward system | Planned | Stock Pwnagotchi AI |
-| P2 | pwnagotchi Grid upload integration | Planned | jayofelony grid plugin |
-| P2 | Hardware clock sync fallback (NTP-less) | Planned | Stock Pwnagotchi docs |
+> 32-bit OS is **not** supported — Pwonagotchi_own needs 64-bit ARM (`aarch64`).
+> The onboard Pi Wi-Fi chip cannot do monitor mode; a USB adapter is required for capture/deauth.
 
 ---
 
-## 📚 References & Further Reading
+## Roadmap
 
-- [Oxigotchi](https://github.com/CoderFX/oxigotchi) — Zero-crash Rust WiFi agent
-- [AngryOxide](https://github.com/Ragnt/AngryOxide) — Rust 802.11 attack engine
-- [Bjorn](https://github.com/infinition/Bjorn) — Friendly Pwnagotchi fork
-- [jayofelony/pwnagotchi](https://github.com/jayofelony/pwnagotchi) — Most active community fork (v2.9.5.8)
-- [Raspberry Pi OS Bookworm](https://www.raspberrypi.com/software/) — Supported OS baseline
-- [Bettercap](https://www.bettercap.org/) — Network toolkit (future replacement target)
-- [Pwnagotchi Docs](https://pwnagotchi.ai/) — Original documentation
+None of the following are implemented yet; they're the intended direction.
+
+| Feature | Inspiration |
+|---------|-------------|
+| Validated, hashcat-ready captures | AngryOxide |
+| tmpfs capture pipeline (SD-card protection) | Oxigotchi |
+| Self-healing watchdog / crash resilience | Oxigotchi |
+| Web dashboard for remote monitoring | Pwnagotchi |
+| Aggressive / wardriving profiles | Oxigotchi |
+| Bluetooth tethering + cycles | jayofelony |
+| Reinforcement-learning reward loop | Pwnagotchi |
 
 ---
 
-*Last audited: 2026-01-06 | Checksum: 2026-01-06-Tony-Pwonagotchi_own-v2*
+## Credits & license
+
+**Licensed under the GNU General Public License v3.0** — see [`LICENSE`](LICENSE).
+Copyright (C) 2026 Tony Chen (TchomboW).
+
+This project is GPLv3 because it incorporates code derived from GPLv3 work:
+
+- **Display UI** (`pwonagotchi_display.py`, `pwonagotchi_display_v4.py`) is ported from
+  **[jayofelony/pwnagotchi](https://github.com/jayofelony/pwnagotchi)** (GPLv3) — faces, fonts,
+  layout and status rendering.
+- **E-ink drivers** (`epd_v3/`) come from the **Waveshare** e-Paper library (MIT); their original
+  headers are retained.
+
+The Rust engine (`pwon_core`) and the Python orchestrator are original work. Architectural ideas
+also draw on [Oxigotchi](https://github.com/CoderFX/oxigotchi) and
+[AngryOxide](https://github.com/Ragnt/AngryOxide).
+
+### Related projects
+
+| Project | Approach |
+|---------|----------|
+| [evilsocket/pwnagotchi](https://pwnagotchi.ai/) | Original (archived), Python + bettercap |
+| [jayofelony/pwnagotchi](https://github.com/jayofelony/pwnagotchi) | Most active fork, Python + bettercap |
+| [CoderFX/oxigotchi](https://github.com/CoderFX/oxigotchi) | 100% Rust, firmware-patched |
+| [Ragnt/AngryOxide](https://github.com/Ragnt/AngryOxide) | Rust 802.11 attack engine |

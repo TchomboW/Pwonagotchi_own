@@ -200,4 +200,4 @@ Total LOC: ~2,500 (Python ~1,800, Rust ~700)
 
 ---
 
-*Sources: jayofelony/pwnagotchi v2.9.5.8, CoderFX/oxigotchi v3.0, Ragnt/AngryOxide, infinition/Bjorn, Raspberry Pi OS Bookworm docs, pwnagotchi.ai, Reddit r/pwnagotchi 2025 threads*
+*Sources: jayofelony/pwnagotchi v2.9.5.8, CoderFX/oxigotchi v3.0, Ragnt/AngryOxide, Raspberry Pi OS Bookworm docs, pwnagotchi.ai, Reddit r/pwnagotchi 2025 threads*

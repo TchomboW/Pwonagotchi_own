@@ -1,4 +1,15 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Tony Chen (TchomboW)
+#
+# Ported from jayofelony/pwnagotchi (ui/view.py, ui/faces.py, ui/fonts.py,
+# ui/components.py, ui/hw/waveshare2in13_V3.py), which is licensed under GPLv3.
+#
+# This program is free software: you can redistribute it and/or modify it under
+# the terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version. It is distributed WITHOUT ANY WARRANTY; see the GNU GPL for details.
+# You should have received a copy of the GNU GPL along with this program; if
+# not, see <https://www.gnu.org/licenses/>.
 """Pwonagotchi E-Ink Display — faithful port of pwnagotchi's Waveshare 2.13in V3 UI.
 
 Layout, faces, fonts, status strings come from jayofelony/pwnagotchi
