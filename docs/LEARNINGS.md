@@ -76,16 +76,40 @@ The project ships display code **ported from `jayofelony/pwnagotchi` (GPLv3)**, 
 the whole thing is **GPLv3** — an MIT `LICENSE` would be incorrect. If you copy
 GPL code, you inherit GPL. (Fixed here: MIT→GPLv3 with proper attribution.)
 
-## The SSH login-hang is an OS session fault, not load
+## The SSH login-hang: it was `pam_loginuid`, and how we finally proved it
 
-After porting the daemon to a lean static Rust binary (~802 KB) and deploying it,
-the Pi's e-ink display works perfectly but **SSH still authenticates then hangs
-before the shell starts** — exactly as it did under the heavy Python stack. Since
-the running workload is now a fraction of the RAM, this rules out memory pressure
-as the cause and points at a wedged login session (logind/dbus/PAM) at boot. The
-device is fully functional headless; SSH is a separate, still-open OS fix (next
-step: read the persistent journal offline for the real cause). Lesson: when a
-symptom survives a big change to the thing you blamed, you blamed the wrong thing.
+**Symptom:** the Pi pinged fine and the e-ink display worked, but every SSH login
+hung forever. It survived the Python\u2192Rust port (so not memory/load), and it
+survived disabling `userconfig.service`, masking `NetworkManager-wait-online`,
+turning off Wi-Fi power-save, and dropping the MTU. Each of those was a *blind
+guess* that cost a full power-off / SD-card / reboot cycle.
+
+**What actually found it:** `ssh -vv`. The verbose trace showed the connection
+*completing* key exchange, *authenticating* (key accepted), opening the channel,
+and sending the command \u2014 then stalling in **server-side session setup**. So it
+was never the network, KEX, MTU or the Wi-Fi driver. In parallel, an in-system
+diagnostic proved `su - pi` opens a session instantly. The one thing `sshd`\u2019s PAM
+stack does that `su`\u2019s doesn\u2019t: `session required pam_loginuid.so`, which writes
+the audit loginuid over a kernel **audit netlink** socket. When that subsystem is
+wedged, `pam_loginuid` blocks forever \u2014 hanging the session after auth. `su`
+never calls it, which is exactly why `su` worked and `ssh` didn\u2019t.
+
+**Fix:** comment out `pam_loginuid` in `/etc/pam.d/sshd`. SSH came back instantly,
+and survived a reboot (back in 44 s, unattended). Power-save-off + MTU 1400 were
+kept as harmless Wi-Fi hygiene; the `userconfig`/`wait-online` fixes were real
+(they were blocking *boot completion*, a separate bug) \u2014 but none of them were the
+login hang.
+
+**Lessons:**
+- **Get the trace before you touch anything.** `ssh -vv` on the *first* failure
+  would have shown "auth OK, hangs in session" and saved ~six SD-card cycles. A
+  cheap diagnostic that pinpoints the phase beats a sequence of plausible fixes.
+- **Find what distinguishes the working path from the broken one.** `su` worked,
+  `ssh` didn\u2019t \u2014 the answer lives in the *difference* between their PAM stacks,
+  not in the network both of them don\u2019t use.
+- **One symptom can hide two bugs.** `userconfig.service` really did wedge boot;
+  `pam_loginuid` really did hang the session. Fixing the first didn\u2019t fix SSH,
+  which is *evidence*, not failure \u2014 it narrowed the search.
 
 ## Meta-lesson
 
