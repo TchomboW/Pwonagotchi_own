@@ -1,4 +1,5 @@
 //! Native 802.11 data plane for pwon_core — v1.7.0 "wifi-native".
+#![allow(clippy::doc_overindented_list_items)]
 //!
 //! Replaces the tcpdump/iw-scan shell pipelines with real packet I/O:
 //!   * passive recon      — AF_PACKET capture on a monitor iface, channel hop,
@@ -86,7 +87,7 @@ pub fn parse_channels(spec: &str) -> Result<Vec<u16>, String> {
             out.extend(a..=b);
         } else {
             let c: u16 = part.parse().map_err(|_| format!("bad channel '{}'", part))?;
-            if c < 1 || c > 14 {
+            if !(1..=14).contains(&c) {
                 return Err(format!("channel out of bounds '{}'", part));
             }
             out.push(c);
@@ -114,7 +115,7 @@ fn align_to(off: usize, a: usize) -> usize {
     if a == 0 {
         off
     } else {
-        (off + a - 1) / a * a
+        off.div_ceil(a) * a
     }
 }
 
@@ -151,16 +152,14 @@ pub fn parse_radiotap(buf: &[u8]) -> RadiotapInfo {
         Some(v)
     };
 
-    if has(0) {
-        if take(&mut off, 8, 8).is_none() {
+    if has(0)
+        && take(&mut off, 8, 8).is_none() {
             return info;
         }
-    }
-    if has(1) {
-        if take(&mut off, 1, 1).is_none() {
+    if has(1)
+        && take(&mut off, 1, 1).is_none() {
             return info;
         }
-    }
     if has(2) {
         if let Some(v) = take(&mut off, 2, 2) {
             info.rate_500kbps = Some(u16::from_le_bytes([v[0], v[1]]));
@@ -172,11 +171,10 @@ pub fn parse_radiotap(buf: &[u8]) -> RadiotapInfo {
             info.channel_mhz = Some(u16::from_le_bytes([v[1], v[2]]));
         }
     }
-    if has(4) {
-        if take(&mut off, 2, 1).is_none() {
+    if has(4)
+        && take(&mut off, 2, 1).is_none() {
             return info;
         }
-    }
     if has(5) {
         if let Some(v) = take(&mut off, 1, 1) {
             info.signal_dbm = Some(v[0] as i8);
@@ -288,11 +286,10 @@ pub fn parse_beacon(frame: &[u8]) -> Option<BeaconInfo> {
             48 => {
                 rsn = Some(data.to_vec());
             }
-            221 => {
-                if data.len() >= 4 && data[0..3] == [0x00, 0x50, 0xf2] && data[3] == 1 {
+            221
+                if data.len() >= 4 && data[0..3] == [0x00, 0x50, 0xf2] && data[3] == 1 => {
                     wpa_ie = true;
                 }
-            }
             _ => {}
         }
         p += 2 + len;
@@ -747,7 +744,7 @@ pub fn recon(iface: &str, channels: &[u16], dwell: Duration) -> Result<ReconRepo
         }
     }
 
-    best.sort_by(|a, b| b.signal_dbm.unwrap_or(-128).cmp(&a.signal_dbm.unwrap_or(-128)));
+    best.sort_by_key(|a| std::cmp::Reverse(a.signal_dbm.unwrap_or(-128)));
     Ok(ReconReport {
         ok: true,
         iface: iface.to_string(),
@@ -836,10 +833,9 @@ pub fn deauth(
         ok: true,
         iface: iface.to_string(),
         bssid: mac_str(bssid),
-        target: if client.is_some() {
-            mac_str(&client.unwrap())
-        } else {
-            "broadcast".into()
+        target: match client {
+            Some(c) => mac_str(c),
+            None => "broadcast".into(),
         },
         sent,
         channel,
@@ -945,7 +941,7 @@ pub fn capture(
                         && frame[1] == 0
                         && {
                             let l = u16::from_le_bytes([frame[2], frame[3]]) as usize;
-                            l >= 8 && l <= 512 && l + 24 <= frame.len()
+                            (8..=512).contains(&l) && l + 24 <= frame.len()
                         };
                     if !looks_rt {
                         dlt = 105;
@@ -986,7 +982,7 @@ pub fn capture(
         ok: true,
         iface: iface.to_string(),
         channel,
-        bssid: bssid.map(|b| mac_str(&b)),
+        bssid: bssid.map(mac_str),
         seconds,
         deauth_sent,
         eapol_frames: eapol,
