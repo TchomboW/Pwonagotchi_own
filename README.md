@@ -238,6 +238,20 @@ None of the following are implemented yet; they're the intended direction.
 
 ---
 
+## Docs & learning
+
+This is a learning project — the engineering journey is part of the point. The
+`docs/` folder records what was learned and why decisions were made:
+
+- [docs/LEARNINGS.md](docs/LEARNINGS.md) — engineering lessons from the build:
+  512 MB hardware limits, NetworkManager pitfalls, offline SD recovery, Wi-Fi
+  monitor-mode reality, git hygiene, licensing.
+- [docs/ARCHITECTURE_RUST_PORT.md](docs/ARCHITECTURE_RUST_PORT.md) — why a single
+  Rust binary (Rust vs C/Zig/Go/Nim for a 512 MB Pi) and the behaviour-preserving
+  port plan.
+- [docs/NEXMON_MONITOR_MODE.md](docs/NEXMON_MONITOR_MODE.md) — onboard monitor-mode
+  feasibility via nexmon on Kali, and its limits.
+
 ## Credits & license
 
 **Licensed under the GNU General Public License v3.0** — see [`LICENSE`](LICENSE).
