@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::Scanner;
 use crate::Target;
 use crate::ssh_scanner::SSHScanner;
+use crate::cracker::CrackerManager;
 use crate::wifi80211::{deauth, effective_deauth_whitelist, parse_channels, parse_mac, recon};
 
 const MAX_RECORDS: usize = 1000; // keep newest 1000, matching the Python cap
@@ -242,19 +243,27 @@ fn cap_history(history: &mut Vec<IntelligenceRecord>, max: usize) {
     }
 }
 
-fn run_cycle(cfg: &Config, history: &mut Vec<IntelligenceRecord>, epoch: &mut u64) {
-    // (Cracker scheduling is Stage 2; not yet ported.)
+async fn run_cycle(
+    cfg: &Config,
+    history: &mut Vec<IntelligenceRecord>,
+    epoch: &mut u64,
+    cracker: &mut CrackerManager,
+) {
     *epoch += 1;
+    // Cracker: when a capture window is due, run it and skip probes this cycle
+    // (monitor mode occupies the radio), mirroring run_intelligence_cycle.
+    if cracker.maybe_window_due().await {
+        log("crack window due — running capture/crack, skipping probes this cycle");
+        cracker.run_window().await;
+        return;
+    }
     log(format!("STARTING INTELLIGENCE CYCLE (epoch {})", epoch));
     let seeds = &cfg.intelligence.seed_targets;
-    // Run the async SSH probes on the current runtime.
     if !seeds.is_empty() {
-        let handle = tokio::runtime::Handle::current();
         for i in 0..ITERATIONS {
             let target = seeds[i % seeds.len()].clone();
             log(format!("Cycle {}/{}: scanning ssh on {}", i + 1, ITERATIONS, target));
-            let rec = tokio::task::block_in_place(|| handle.block_on(ssh_scan(cfg, &target)));
-            match rec {
+            match ssh_scan(cfg, &target).await {
                 Some(r) => {
                     log(format!("High-value target detected on {}", target));
                     history.push(r);
@@ -291,8 +300,17 @@ pub async fn run(config_path: &str) -> i32 {
     log(format!("daemon starting (interval {}s, {} seed target(s))",
                 interval.as_secs(), cfg.intelligence.seed_targets.len()));
 
+    // Cracker: capture/crack windows, gated on monitor-mode hardware.
+    let mut cracker = CrackerManager::new(
+        &std::env::var("PWN_CRACK_IFACE").unwrap_or_else(|_| "wlan0".into()),
+        &std::env::var("PWN_CRACK_DIR").unwrap_or_else(|_| "/home/pi/pwn_crack".into()),
+        &std::env::var("PWN_WORDLIST_DIR").unwrap_or_else(|_| "/home/pi/wordlists".into()),
+    );
+    cracker.load_state();
+    log(cracker.capability_summary().await);
+
     loop {
-        run_cycle(&cfg, &mut history, &mut epoch);
+        run_cycle(&cfg, &mut history, &mut epoch, &mut cracker).await;
         save_history(&history_file, &history);
         tokio::select! {
             _ = shutdown_signal() => { log("shutdown signal received"); break; }
