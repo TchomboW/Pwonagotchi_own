@@ -1,0 +1,15 @@
+[Unit]
+Description=Pwonagotchi e-ink display bridge (renders the Rust daemon status.json)
+After=pwon-rust-daemon.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/pi/Pwonagotchi_own
+ExecStart=/home/pi/Pwonagotchi_own/venv/bin/python /home/pi/Pwonagotchi_own/pwon_display_bridge.py
+Environment=PWN_STATUS_FILE=/home/pi/Pwonagotchi_own/status.json
+Environment=PWN_DISPLAY_POLL=5
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

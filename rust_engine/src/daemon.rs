@@ -154,53 +154,126 @@ fn save_history(path: &str, history: &[IntelligenceRecord]) {
 /// In-process SSH probe. Returns a record only on a successful SSH detection,
 /// mirroring perform_scan("ssh", ...): confidence 0.9, data = {latency_ms,
 /// scanned, service_info, port}.
-async fn ssh_scan(cfg: &Config, target_raw: &str) -> Option<IntelligenceRecord> {
+struct ScanOutcome {
+    record: Option<IntelligenceRecord>,
+    target: String,
+    status: &'static str, // "success" | "miss" | "error"
+    service: String,
+}
+
+async fn ssh_scan(cfg: &Config, target_raw: &str) -> ScanOutcome {
     let target = match Target::parse(target_raw) {
         Ok(t) => t,
-        Err(e) => { log(format!("WARN bad target {}: {}", target_raw, e)); return None; }
+        Err(e) => {
+            log(format!("WARN bad target {}: {}", target_raw, e));
+            return ScanOutcome { record: None, target: target_raw.to_string(), status: "error", service: String::new() };
+        }
     };
     let scanner = SSHScanner::new(&cfg.scanners.ssh.username, &cfg.scanners.ssh.password);
     match scanner.scan(&target).await {
-        Ok(r) if r.success => Some(IntelligenceRecord {
-            module: "ssh".to_string(),
-            target: target_raw.to_string(),
-            data: json!({
-                "latency_ms": r.latency_ms,
-                "scanned": true,
-                "service_info": r.service_info.clone().unwrap_or_default(),
-                "port": r.port.unwrap_or(0),
-            }),
-            confidence: 0.9,
-        }),
-        Ok(_) => None,
-        Err(e) => { log(format!("WARN ssh scan {} failed: {}", target_raw, e)); None }
+        Ok(r) if r.success => {
+            let service = r.service_info.clone().unwrap_or_default();
+            ScanOutcome {
+                record: Some(IntelligenceRecord {
+                    module: "ssh".to_string(),
+                    target: target_raw.to_string(),
+                    data: json!({
+                        "latency_ms": r.latency_ms,
+                        "scanned": true,
+                        "service_info": service.clone(),
+                        "port": r.port.unwrap_or(0),
+                    }),
+                    confidence: 0.9,
+                }),
+                target: target_raw.to_string(),
+                status: "success",
+                service,
+            }
+        }
+        Ok(_) => ScanOutcome { record: None, target: target_raw.to_string(), status: "miss", service: String::new() },
+        Err(e) => {
+            log(format!("WARN ssh scan {} failed: {}", target_raw, e));
+            ScanOutcome { record: None, target: target_raw.to_string(), status: "error", service: String::new() }
+        }
+    }
+}
+
+struct LastScan {
+    target: String,
+    status: &'static str,
+    service: String,
+}
+
+fn cut22(s: &str) -> String { s.chars().take(22).collect() }
+
+/// CRK display line: cracker status if armed, else the probe fallback — matches
+/// the Python format_crack_line exactly.
+fn crack_line(cracker: &CrackerManager, last_scan: &Option<LastScan>, n: usize) -> String {
+    if let Some(s) = cracker.format_status() { return s; }
+    match last_scan {
+        None => cut22(&format!("CRK boot n={}", n)),
+        Some(ls) => {
+            let octets: Vec<&str> = ls.target.split('.').collect();
+            let t2 = if octets.len() >= 2 { octets[octets.len() - 2..].join(".") } else { ls.target.clone() };
+            match ls.status {
+                "success" => {
+                    let tag = if ls.service.contains("SSH") { "SSH-OK".to_string() }
+                        else if !ls.service.is_empty() {
+                            format!("{}-OK", ls.service.split('-').next().unwrap_or("").chars().take(6).collect::<String>())
+                        } else { "OK".to_string() };
+                    cut22(&format!("CRK {} {} n={}", t2, tag, n))
+                }
+                "miss" => cut22(&format!("CRK {} miss n={}", t2, n)),
+                _ => cut22(&format!("CRK {} err n={}", t2, n)),
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct StatusOut {
+    epoch: u64,
+    network_status: String,
+    scan_results: String,
+    aps_count: usize,
+    crack_info: String,
+}
+
+/// Atomically write the display status file (tmp + rename) so the bridge reader
+/// never sees a half-written JSON.
+fn write_status(path: &str, s: &StatusOut) {
+    if let Ok(j) = serde_json::to_string(s) {
+        let tmp = format!("{}.tmp", path);
+        if std::fs::write(&tmp, j).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
     }
 }
 
 /// Native 802.11 recon + whitelist-gated deauth, mirroring wifi_native_pass.
 /// Blocking (raw sockets); called synchronously within the cycle.
-fn wifi_native_pass(cfg: &Config) {
+fn wifi_native_pass(cfg: &Config) -> usize {
     let w = &cfg.wifi;
-    if !w.enabled { return; }
+    if !w.enabled { return 0; }
     if w.monitor_iface.trim().is_empty() {
         log("WARN wifi.enabled but monitor_iface is empty — skipping native pass \
              (set monitor_iface to a monitor-capable interface; see docs/NEXMON_MONITOR_MODE.md)");
-        return;
+        return 0;
     }
     let iface = w.monitor_iface.trim();
     let channels = match parse_channels(&w.channels) {
         Ok(c) => c,
-        Err(e) => { log(format!("WARN bad wifi.channels '{}': {}", w.channels, e)); return; }
+        Err(e) => { log(format!("WARN bad wifi.channels '{}': {}", w.channels, e)); return 0; }
     };
     let report = match recon(iface, &channels, Duration::from_millis(120)) {
         Ok(r) => r,
-        Err(e) if e.idle => { log(format!("recon idle: {}", e.msg)); return; }
-        Err(e) => { log(format!("WARN recon failed on {}: {}", iface, e.msg)); return; }
+        Err(e) if e.idle => { log(format!("recon idle: {}", e.msg)); return 0; }
+        Err(e) => { log(format!("WARN recon failed on {}: {}", iface, e.msg)); return 0; }
     };
     log(format!("recon: {} AP(s) on {}", report.count, iface));
 
     let de = &w.deauth;
-    if !de.enabled || report.aps.is_empty() { return; }
+    if !de.enabled || report.aps.is_empty() { return report.count; }
 
     // Build the explicit BSSID whitelist (defense in depth): configured MAC-like
     // entries, SSID-whitelist entries resolved against this scan, and (added by
@@ -233,6 +306,7 @@ fn wifi_native_pass(cfg: &Config) {
             Err(e) => log(format!("wifi deauth {} rssi={}: FAIL {}", ap.bssid, rssi, e.msg)),
         }
     }
+    report.count
 }
 
 /// Keep only the newest `max` records, matching the Python cap.
@@ -248,14 +322,15 @@ async fn run_cycle(
     history: &mut Vec<IntelligenceRecord>,
     epoch: &mut u64,
     cracker: &mut CrackerManager,
-) {
+    last_scan: &mut Option<LastScan>,
+) -> usize {
     *epoch += 1;
     // Cracker: when a capture window is due, run it and skip probes this cycle
     // (monitor mode occupies the radio), mirroring run_intelligence_cycle.
     if cracker.maybe_window_due().await {
         log("crack window due — running capture/crack, skipping probes this cycle");
         cracker.run_window().await;
-        return;
+        return 0;
     }
     log(format!("STARTING INTELLIGENCE CYCLE (epoch {})", epoch));
     let seeds = &cfg.intelligence.seed_targets;
@@ -263,7 +338,9 @@ async fn run_cycle(
         for i in 0..ITERATIONS {
             let target = seeds[i % seeds.len()].clone();
             log(format!("Cycle {}/{}: scanning ssh on {}", i + 1, ITERATIONS, target));
-            match ssh_scan(cfg, &target).await {
+            let out = ssh_scan(cfg, &target).await;
+            *last_scan = Some(LastScan { target: out.target.clone(), status: out.status, service: out.service.clone() });
+            match out.record {
                 Some(r) => {
                     log(format!("High-value target detected on {}", target));
                     history.push(r);
@@ -274,8 +351,9 @@ async fn run_cycle(
         }
     }
     // Native 802.11 pass (recon + gated deauth).
-    wifi_native_pass(cfg);
+    let aps = wifi_native_pass(cfg);
     log("INTELLIGENCE CYCLE COMPLETE");
+    aps
 }
 
 async fn shutdown_signal() {
@@ -309,9 +387,20 @@ pub async fn run(config_path: &str) -> i32 {
     cracker.load_state();
     log(cracker.capability_summary().await);
 
+    let status_file = std::env::var("PWN_STATUS_FILE").unwrap_or_else(|_| "status.json".into());
+    let mut last_scan: Option<LastScan> = None;
+
     loop {
-        run_cycle(&cfg, &mut history, &mut epoch, &mut cracker).await;
+        let aps = run_cycle(&cfg, &mut history, &mut epoch, &mut cracker, &mut last_scan).await;
         save_history(&history_file, &history);
+        let status = StatusOut {
+            epoch,
+            network_status: "online".to_string(),
+            scan_results: format!("{} records", history.len()),
+            aps_count: aps,
+            crack_info: crack_line(&cracker, &last_scan, history.len()),
+        };
+        write_status(&status_file, &status);
         tokio::select! {
             _ = shutdown_signal() => { log("shutdown signal received"); break; }
             _ = tokio::time::sleep(interval) => {}

@@ -1,0 +1,18 @@
+[Unit]
+Description=Pwonagotchi Rust intelligence daemon (pwon_core)
+After=network.target
+
+[Service]
+Type=simple
+# Adjust WorkingDirectory/paths to your install (see PI_SETUP.md).
+WorkingDirectory=/home/pi/Pwonagotchi_own
+ExecStart=/home/pi/Pwonagotchi_own/rust_engine/target/release/pwon_core daemon /home/pi/Pwonagotchi_own/config.json
+Environment=PWN_STATUS_FILE=/home/pi/Pwonagotchi_own/status.json
+Environment=PWN_CRACK_IFACE=wlan0
+Environment=PWN_CRACK_DIR=/home/pi/pwn_crack
+Environment=PWN_WORDLIST_DIR=/home/pi/wordlists
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
