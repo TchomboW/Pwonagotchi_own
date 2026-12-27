@@ -89,6 +89,8 @@ signal intelligence, and extreme resource efficiency.
 
 ## 🚀 Installation & Deployment
 
+> 🍓 **Raspberry Pi Zero 2 W?** Follow **[PI_SETUP.md](PI_SETUP.md)** — a staged install-and-test guide covering the 512 MB build fix, the required monitor-mode USB adapter, and own-AP-only Wi-Fi testing.
+
 ### System Requirements
 
 | Requirement | Minimum | Recommended |
