@@ -232,8 +232,9 @@ class CrackerManager:
                 self._mon_warned = True
                 logger.warning(
                     "%s phy has no monitor mode — capture windows disabled; "
-                    "handshake capture needs a USB monitor-mode adapter "
-                    "(set PWN_CRACK_IFACE when plugged in)", self.iface)
+                    "install nexmon on Kali (docs/NEXMON_MONITOR_MODE.md) for "
+                    "onboard monitor, or attach a USB monitor-mode adapter "
+                    "(set PWN_CRACK_IFACE)", self.iface)
             return False
         now = time.time()
         # gate on the last window START, not just successful captures —

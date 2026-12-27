@@ -95,6 +95,32 @@ mkdir -p ~/wordlists   # drop one or more *.txt wordlists here
 
 ---
 
+## 5b. Onboard monitor mode via nexmon (optional — no USB adapter)
+
+The Pi Zero 2 W's onboard chip (BCM43436s) has **no monitor mode** on stock
+Raspberry Pi OS. To capture handshakes on `wlan0` *without* a USB adapter, run
+**Kali** on the Pi and install the nexmon DKMS packages:
+
+```bash
+# On Kali (Raspberry Pi Zero 2 W image):
+sudo bash scripts/install_nexmon.sh      # installs brcmfmac-nexmon-dkms + firmware-nexmon
+sudo reboot
+sudo bash scripts/install_nexmon.sh      # re-run after reboot to bring up wlan0mon
+# then set  "monitor_iface": "wlan0mon"  in config.json
+```
+
+The orchestrator runs a **monitor preflight** on startup of each Wi-Fi pass: if
+`monitor_iface` is set but nexmon isn't active, it logs a loud WARNING (no more
+silent no-op). Full rationale, feasibility and caveats — including that onboard
+**deauth/injection is unstable** (capture is the reliable mode) and the 512 MB
+RAM constraints — are in **[docs/NEXMON_MONITOR_MODE.md](docs/NEXMON_MONITOR_MODE.md)**.
+
+> Reliable **deauth + capture** still want a monitor-mode USB adapter (sections
+> 5, 7c–7e). nexmon gives onboard **passive capture**; treat onboard deauth as
+> best-effort.
+
+---
+
 ## 6. Configure
 
 ```bash

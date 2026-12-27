@@ -263,6 +263,47 @@ class PwonagotchiOrchestrator:
                 ssid = line[5:].strip()
         return bssid, ssid
 
+    def _phy_has_monitor(self):
+        """True if any wiphy advertises monitor mode (nexmon driver active)."""
+        try:
+            r = subprocess.run(['iw', 'phy'], capture_output=True,
+                               text=True, timeout=8)
+            return '* monitor' in r.stdout
+        except Exception:
+            return False
+
+    def _monitor_preflight(self, iface):
+        """Verify monitor-mode capability before a native WiFi pass.
+
+        Replaces the old silent no-op: logs loudly (once per distinct
+        outcome) so a missing or half-installed nexmon setup is visible in
+        the journal. Returns True only when <iface> exists and a phy
+        advertises monitor mode. nexutil presence is reported as a nexmon
+        indicator. See docs/NEXMON_MONITOR_MODE.md.
+        """
+        import shutil
+        hard = []
+        if not os.path.isdir('/sys/class/net/%s' % iface):
+            hard.append("iface '%s' absent (run 'airmon-ng start wlan0' or "
+                        "check nexmon install)" % iface)
+        if not self._phy_has_monitor():
+            hard.append("no phy advertises monitor mode — nexmon driver not "
+                        "active (apt install brcmfmac-nexmon-dkms firmware-nexmon)")
+        have_nexutil = shutil.which('nexutil') is not None
+        notes = [] if have_nexutil else ["nexutil missing (nexmon tools)"]
+        ok = not hard
+        sig = (iface, tuple(hard), tuple(notes))
+        if getattr(self, '_mon_pf_sig', None) != sig:
+            self._mon_pf_sig = sig
+            if ok:
+                logger.info("monitor preflight OK: %s monitor-capable "
+                            "(nexutil=%s)", iface, have_nexutil)
+            else:
+                logger.warning("monitor preflight FAILED for '%s': %s%s", iface,
+                               '; '.join(hard),
+                               '' if not notes else ' (%s)' % notes[0])
+        return ok
+
     async def wifi_native_pass(self):
         """v1.7.0: native 802.11 recon + gated deauth via pwon_core wifi.
 
@@ -277,7 +318,16 @@ class PwonagotchiOrchestrator:
             return
         iface = os.environ.get('PWN_CRACK_IFACE') or cfg.get('monitor_iface') or ''
         if not iface:
-            return  # not configured — silent no-op, zero engine noise
+            # Loud (once): no monitor iface configured — not a silent no-op.
+            if getattr(self, '_mon_pf_sig', None) != ('', ('unconfigured',), ()):
+                self._mon_pf_sig = ('', ('unconfigured',), ())
+                logger.warning(
+                    "wifi.monitor_iface is not set — native WiFi capture/deauth "
+                    "disabled. Install nexmon (docs/NEXMON_MONITOR_MODE.md) and "
+                    "set monitor_iface to the monitor interface (e.g. 'wlan0mon').")
+            return
+        if not self._monitor_preflight(iface):
+            return  # preflight already logged the reason loudly
         chans = str(cfg.get('channels', '1-13'))
         ok, out = await self._execute(["wifi", "native_scan", iface, chans], timeout=90)
         if ok and out.startswith('IDLE|'):

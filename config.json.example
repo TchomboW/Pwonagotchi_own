@@ -35,7 +35,7 @@
     },
     "wifi": {
         "enabled": true,
-        "monitor_iface": "",
+        "monitor_iface": "wlan0mon",
         "channels": "1-13",
         "deauth": {
             "enabled": false,
