@@ -96,7 +96,8 @@ LAYOUT = {
     'crack': (2, 94),  # live CRK line, lower-left (production feature)
     'memtemp': (135, 77),  # right column: 9px clear of face ink (right edge
     #  x126, bottom y82 — Pi-measured), 7.7px above CRK, ends x<=236 of 250
-    'lvl': (133, 0),  # fallback y-slot only; render right-aligns before UP
+    'gauges': (130, 70),  # CPU/MEM/TEMP bar gauges (right col, below status)
+    'freq': (0, 0),  # top-bar FRQ text slot (freed by LVL removal)
 }
 # ui/fonts.py setup(10, 8, 10, 35, 25, 9) for waveshare2in13_V3
 FONT_SIZES = {'bold': 10, 'bold_small': 8, 'medium': 10, 'huge': 35,
@@ -167,15 +168,13 @@ def _cpu_stat_snapshot():
         return [int(x) for x in f.readline().split()[1:]]
 
 
-def get_memtemp():
-    """Live mem/cpu/freq/temp using the ORIGINAL pwnagotchi formulas
+def get_sysstats():
+    """Live CPU/MEM/TEMP/FREQ via the ORIGINAL pwnagotchi formulas
     (pwnagotchi/__init__.py mem_usage/cpu_load/temperature + memtemp freq).
-    Compact display string; missing source renders as '--'.
-    mem: (Total-Free-Buffers-Cached-SReclaimable)/Total
-    cpu: /proc/stat busy/total over 0.1s diff (upstream cpu_load method)
-    freq: scaling_cur_freq kHz -> '1.0G'  temp: thermal_zone0 -> '39c'
+    Numeric cpu/mem (percent) and temp (degC) as ints, -1 when the source
+    is unavailable; freq as a short display string ('1.0G').
     """
-    vals = {'mem': '--', 'cpu': '--', 'freq': '--', 'temp': '--'}
+    st = {'cpu': -1, 'mem': -1, 'temp': -1, 'freq': '--'}
     try:
         kb = {}
         with open('/proc/meminfo') as fp:
@@ -187,7 +186,7 @@ def get_memtemp():
         if total:
             avail = (kb.get('MemFree', 0) + kb.get('Buffers', 0) +
                      kb.get('Cached', 0) + kb.get('SReclaimable', 0))
-            vals['mem'] = '%d%%' % int((total - avail) / total * 100)
+            st['mem'] = int((total - avail) / total * 100)
     except Exception:
         pass
     try:
@@ -198,20 +197,29 @@ def get_memtemp():
         idle = diff[3] + (diff[4] if len(diff) > 4 else 0)
         tot = sum(diff)
         if tot > 0:
-            vals['cpu'] = '%d%%' % int((tot - idle) / tot * 100)
+            st['cpu'] = int((tot - idle) / tot * 100)
     except Exception:
         pass
     try:
         with open('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq') as fp:
-            vals['freq'] = '%.1fG' % (float(fp.readline()) / 1000000)
+            st['freq'] = '%.1fG' % (float(fp.readline()) / 1000000)
     except Exception:
         pass
     try:
         with open('/sys/class/thermal/thermal_zone0/temp') as fp:
-            vals['temp'] = '%dc' % int(int(fp.read().strip()) / 1000)
+            st['temp'] = int(int(fp.read().strip()) / 1000)
     except Exception:
         pass
-    return 'm%s c%s f%s t%s' % (vals['mem'], vals['cpu'], vals['freq'], vals['temp'])
+    return st
+
+
+def get_memtemp():
+    """Backward-compatible compact string ('m50% c12% f1.0G t39c')."""
+    st = get_sysstats()
+    def _p(v, suf):
+        return ('%d%s' % (v, suf)) if v >= 0 else '--'
+    return 'm%s c%s f%s t%s' % (_p(st['mem'], '%'), _p(st['cpu'], '%'),
+                                st['freq'], _p(st['temp'], 'c'))
 
 
 # ---------------------------------------------------------------- display class
@@ -284,7 +292,7 @@ class PwonagotchiDisplay:
     def render_frame(self, epoch_count, network_status, scan_results,
                      battery_level=None, uptime=None, aps_count=None,
                      channel=None, pwnd_count=None, crack_info=None,
-                     lvl_info=None, memtemp=None):
+                     memtemp=None):
         """Draw the original pwnagotchi 2.13in V3 status frame; return PIL image."""
         # Canvas is the LANDSCAPE layout size (250x122) - the driver
         # getbuffer() rotates it into the panel's 122x250 portrait RAM.
@@ -294,6 +302,7 @@ class PwonagotchiDisplay:
         f_bold = self._load_font(True, FONT_SIZES['bold'])
         f_med = self._load_font(False, FONT_SIZES['medium'])
         f_huge = self._load_font(True, FONT_SIZES['huge'])
+        sysstats = get_sysstats()  # numeric CPU/MEM/TEMP + freq for the UI
 
         # separator lines (line1 / line2)
         d.line((0, LAYOUT['line1_y'], W, LAYOUT['line1_y']), fill=0)
@@ -305,15 +314,12 @@ class PwonagotchiDisplay:
         self._labeled(d, LAYOUT['aps'], 'APS', '%d (00)' % aps_n, f_bold, f_med)
         self._labeled(d, LAYOUT['uptime'], 'UP', uptime or '00:00:00', f_bold, f_med)
 
-        # LVL + XP progress (top-bar gap). Level rules are OURS: neither
-        # evilsocket nor jayofelony ships a level system (verified by grep).
-        if lvl_info:
-            f_lvl = self._load_font(True, FONT_SIZES['bold_small'])
-            lvl_txt = str(lvl_info)[:10]
-            # v1.5.1: right-align before UP (4px gap) — the fixed x100 slot
-            # collided with the APS value end (measured x102.1+). Width-aware.
-            lvl_x = LAYOUT['uptime'][0] - 4 - f_lvl.getlength(lvl_txt)
-            d.text((lvl_x, LAYOUT['lvl'][1]), lvl_txt, fill=0, font=f_lvl)
+        # FRQ (CPU frequency) in the freed top-bar slot: right-aligned
+        # before UP, width-aware (replaces the removed LVL/XP counter).
+        f_frq = self._load_font(True, FONT_SIZES['bold_small'])
+        frq_txt = 'FRQ %s' % sysstats['freq']
+        frq_x = LAYOUT['uptime'][0] - 4 - f_frq.getlength(frq_txt)
+        d.text((frq_x, LAYOUT['freq'][1]), frq_txt, fill=0, font=f_frq)
 
         # face: mood-based, authentic Unicode face strings (Huge font)
         moods = ACTIVE_MOODS if network_status == 'connected' else IDLE_MOODS
@@ -335,12 +341,29 @@ class PwonagotchiDisplay:
         for i, ln in enumerate(lines[:4]):
             d.text((st_x, st_y + i * STATUS_LINE_H), ln, fill=0, font=f_med)
 
-        # memtemp row: upstream memtemp.py values (labels dropped per that
-        # plugin design; m/c/f/t prefixes keep the 4 fields unambiguous)
-        if memtemp is None:
-            memtemp = get_memtemp()
-        f_mt = self._load_font(True, FONT_SIZES['bold_small'])
-        d.text(LAYOUT['memtemp'], str(memtemp)[:22], fill=0, font=f_mt)
+        # system gauges: CPU / MEM / TEMP as horizontal bar gauges (replaces
+        # the old one-line memtemp string; freq now lives in the top bar).
+        f_g = self._load_font(True, FONT_SIZES['bold_small'])
+        gx, gy = LAYOUT['gauges']
+        lbl_w, bar_w, bar_h, row_h = 14, 48, 5, 8
+
+        def _gauge(row, label, pct, vtxt):
+            y = gy + row * row_h
+            pct = 0 if pct < 0 else (100 if pct > 100 else pct)
+            d.text((gx, y - 1), label, fill=0, font=f_g)
+            bx = gx + lbl_w
+            d.rectangle((bx, y, bx + bar_w, y + bar_h), outline=0)
+            fw = int(bar_w * pct / 100)
+            if fw > 0:
+                d.rectangle((bx, y, bx + fw, y + bar_h), fill=0)
+            d.text((bx + bar_w + 3, y - 1), vtxt, fill=0, font=f_g)
+
+        _c, _m, _t = sysstats['cpu'], sysstats['mem'], sysstats['temp']
+        _gauge(0, 'C', _c, ('%d%%' % _c) if _c >= 0 else '--')
+        _gauge(1, 'M', _m, ('%d%%' % _m) if _m >= 0 else '--')
+        # temp bar scaled to an 85c ceiling (Pi throttle threshold)
+        _gauge(2, 'T', int(_t * 100 / 85) if _t >= 0 else 0,
+               ('%dc' % _t) if _t >= 0 else '--')
 
         # CRK line: live scan status, lower-left (real orchestrator data —
         # the 'live crack' element; honest content, no fake animation)
@@ -357,7 +380,7 @@ class PwonagotchiDisplay:
     def update_status(self, epoch_count, network_status, scan_results,
                       battery_level=None, uptime=None, aps_count=None,
                       channel=None, pwnd_count=None, crack_info=None,
-                      lvl_info=None, memtemp=None):
+                      memtemp=None):
         """Render + push one status frame via partial refresh (bounded)."""
         if self._dead:
             return False
@@ -367,7 +390,7 @@ class PwonagotchiDisplay:
             img = self.render_frame(epoch_count, network_status, scan_results,
                                     battery_level, uptime, aps_count,
                                     channel, pwnd_count, crack_info,
-                                    lvl_info, memtemp)
+                                    memtemp)
 
             def do():
                 self.epd.displayPartial(self.epd.getbuffer(img))
@@ -404,7 +427,7 @@ if __name__ == '__main__':
             42, 'connected', '126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
             aps_count=126, channel='-', pwnd_count=9,
-            crack_info='CRK 1.174 SSH-OK n=12', lvl_info='LVL3 45%')
+            crack_info='CRK 1.174 SSH-OK n=12')
         preview.save('/tmp/pwo_preview.png')
         print('preview saved: /tmp/pwo_preview.png')
         # buffer sanity: 250x122 rotates to 122x250; PIL pads 122-bit rows
@@ -419,7 +442,7 @@ if __name__ == '__main__':
             epoch_count=42, network_status='connected', scan_results='126 scans',
             battery_level=get_battery_level(), uptime=get_uptime(),
             aps_count=126, channel='-', pwnd_count=9,
-            crack_info='CRK 1.174 SSH-OK n=12', lvl_info='LVL3 45%')
+            crack_info='CRK 1.174 SSH-OK n=12')
         print('update ok=%s' % ok)
         display.shutdown()
     else:
