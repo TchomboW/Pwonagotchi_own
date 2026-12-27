@@ -5,6 +5,7 @@ pub mod ftp_scanner;
 pub mod smb_scanner;
 pub mod sql_scanner;
 pub mod wifi80211;
+pub mod daemon;
 
 use std::net::IpAddr;
 use std::str::FromStr;

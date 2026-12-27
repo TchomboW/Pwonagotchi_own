@@ -7,7 +7,7 @@ async fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage: pwon_core <module> [args...]");
-        eprintln!("Modules: network, wifi, scan, ssh, ftp, smb, sql");
+        eprintln!("Modules: network, wifi, scan, ssh, ftp, smb, sql, daemon");
         std::process::exit(1);
     }
 
@@ -309,6 +309,12 @@ async fn main() {
                 }
                 _ => unreachable!(),
             }
+        }
+
+        // ---- Native intelligence daemon (Rust port of the Python orchestrator) ----
+        "daemon" => {
+            let config_path = args.get(2).map(|s| s.as_str()).unwrap_or("config.json");
+            std::process::exit(pwon_core::daemon::run(config_path).await);
         }
 
         _ => {
