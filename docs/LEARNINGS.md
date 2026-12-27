@@ -76,6 +76,17 @@ The project ships display code **ported from `jayofelony/pwnagotchi` (GPLv3)**, 
 the whole thing is **GPLv3** — an MIT `LICENSE` would be incorrect. If you copy
 GPL code, you inherit GPL. (Fixed here: MIT→GPLv3 with proper attribution.)
 
+## The SSH login-hang is an OS session fault, not load
+
+After porting the daemon to a lean static Rust binary (~802 KB) and deploying it,
+the Pi's e-ink display works perfectly but **SSH still authenticates then hangs
+before the shell starts** — exactly as it did under the heavy Python stack. Since
+the running workload is now a fraction of the RAM, this rules out memory pressure
+as the cause and points at a wedged login session (logind/dbus/PAM) at boot. The
+device is fully functional headless; SSH is a separate, still-open OS fix (next
+step: read the persistent journal offline for the real cause). Lesson: when a
+symptom survives a big change to the thing you blamed, you blamed the wrong thing.
+
 ## Meta-lesson
 
 **Separate capability from efficiency.** Two independent tracks run through this

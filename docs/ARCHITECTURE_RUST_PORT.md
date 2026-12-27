@@ -48,6 +48,20 @@ pip, no PIL, no on-device build, no subprocess bridge.
 3. **Display → Rust**. Port the Waveshare 2.13" V3 layout, faces and the new
    CPU/MEM/TEMP gauges to `embedded-graphics`. Removes Python entirely.
 
+## Status (2026-12-27)
+
+- **Stage 1 (orchestrator → Rust): done.** `pwon_core daemon` runs the cycle
+  in-process; history is byte-for-byte compatible with the Python file.
+- **Stage 2 (cracker → Rust): done.** Ported and wired into the daemon; gated on
+  monitor-mode hardware (safe no-op on the onboard chip).
+- **Display bridge: done.** Daemon writes `status.json`; `pwon_display_bridge.py`
+  renders it on the e-ink screen. **Deployed to the Pi via SD card and confirmed
+  driving the real display** (CPU/MEM/TEMP gauges + CRK line) with the Python
+  orchestrator retired. Binary: static aarch64 musl, ~802 KB, cross-built with
+  cargo-zigbuild.
+- **Stage 3 (display → Rust): not started.** The bridge keeps the Python display
+  for now; porting it to `embedded-graphics` removes the last Python.
+
 ## Not changed by this port (separate tracks)
 
 - **Monitor-mode capture capability** is a firmware/driver problem (nexmon on
