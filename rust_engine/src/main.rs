@@ -185,7 +185,9 @@ async fn main() {
                     let count: u32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(4);
                     let channel: u16 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(1);
                     let reason: u16 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(3);
-                    match pwon_core::wifi80211::deauth(iface, &bssid, client.as_ref(), count, channel, reason) {
+                    let whitelist = pwon_core::wifi80211::effective_deauth_whitelist(&[]);
+                    match pwon_core::wifi80211::deauth(iface, &bssid, client.as_ref(), count, channel, reason, &whitelist) {
+                        Ok(rep) if rep.skipped => println!("SKIP|deauth:{}|reason:whitelisted-or-own-uplink", rep.bssid),
                         Ok(rep) => println!("SUCCESS|deauth:{}|target:{}|sent:{}|channel:{}|reason:{}",
                             rep.bssid, rep.target, rep.sent, rep.channel, rep.reason),
                         Err(e) if e.idle => { println!("IDLE|reason:{}", e.msg); }
@@ -213,8 +215,9 @@ async fn main() {
                     let deauth_count: u32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(0);
                     let reason: u16 = args.get(9).and_then(|s| s.parse().ok()).unwrap_or(3);
                     let outdir = args.get(10).map(|s| s.as_str()).unwrap_or("/tmp");
+                    let whitelist = pwon_core::wifi80211::effective_deauth_whitelist(&[]);
                     match pwon_core::wifi80211::capture(iface, Some(&bssid), client.as_ref(), channel, seconds,
-                                                         deauth_count > 0, deauth_count, reason, outdir) {
+                                                         deauth_count > 0, deauth_count, reason, outdir, &whitelist) {
                         Ok(rep) => {
                             let got = rep.handshake_complete || rep.eapol_frames > 0;
                             println!("SUCCESS|handshake_captured:{}", got);

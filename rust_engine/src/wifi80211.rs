@@ -435,6 +435,68 @@ pub fn now_parts() -> (u64, u32) {
     }
 }
 
+// ----------------------------------------------------------- deauth whitelist
+
+/// Parse a comma/whitespace-separated list of MACs (upper or lower case) into
+/// a whitelist of BSSIDs. Unparseable tokens are ignored.
+pub fn parse_mac_list(s: &str) -> Vec<[u8; 6]> {
+    s.split(|c: char| c == ',' || c.is_whitespace())
+        .filter_map(|t| parse_mac(t.trim()))
+        .collect()
+}
+
+/// True when `mac` is present in `whitelist` (byte-wise, so case-insensitive).
+pub fn is_mac_whitelisted(mac: &[u8; 6], whitelist: &[[u8; 6]]) -> bool {
+    whitelist.iter().any(|w| w == mac)
+}
+
+/// Parse BSSIDs this host is associated with out of `iw dev … link` output,
+/// e.g. lines like `Connected to aa:bb:cc:dd:ee:ff (on wlan0)`.
+pub fn parse_associated_bssids(iw_output: &str) -> Vec<[u8; 6]> {
+    iw_output
+        .lines()
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("Connected to ")
+                .and_then(|r| r.split_whitespace().next())
+                .and_then(parse_mac)
+        })
+        .collect()
+}
+
+/// Best-effort: every BSSID this host is currently associated with, across all
+/// managed interfaces, so the local uplink is never deauthed. Empty if `iw` is
+/// unavailable.
+fn associated_bssids() -> Vec<[u8; 6]> {
+    let mut out = Vec::new();
+    if let Ok(o) = std::process::Command::new("iw").arg("dev").output() {
+        for line in String::from_utf8_lossy(&o.stdout).lines() {
+            if let Some(name) = line.trim().strip_prefix("Interface ") {
+                if let Ok(l) = std::process::Command::new("iw")
+                    .args(["dev", name.trim(), "link"])
+                    .output()
+                {
+                    out.extend(parse_associated_bssids(&String::from_utf8_lossy(&l.stdout)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Effective deauth whitelist: the explicit `extra` BSSIDs, plus any in
+/// `$PWON_DEAUTH_WHITELIST`, plus the AP(s) this host is currently associated
+/// with. The deauth path skips any BSSID in this set, so your own uplink and
+/// protected APs are never kicked.
+pub fn effective_deauth_whitelist(extra: &[[u8; 6]]) -> Vec<[u8; 6]> {
+    let mut wl = extra.to_vec();
+    if let Ok(env) = std::env::var("PWON_DEAUTH_WHITELIST") {
+        wl.extend(parse_mac_list(&env));
+    }
+    wl.extend(associated_bssids());
+    wl
+}
+
 // ----------------------------------------------------------- deauth building
 
 pub const BROADCAST_MAC: [u8; 6] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
@@ -796,6 +858,9 @@ fn merge_ap(list: &mut Vec<ReconAp>, ap: ReconAp) {
 #[derive(Debug, Clone, Serialize)]
 pub struct DeauthReport {
     pub ok: bool,
+    /// True when the target BSSID was on the deauth whitelist (or is the local
+    /// uplink) and no frames were sent.
+    pub skipped: bool,
     pub iface: String,
     pub bssid: String,
     pub target: String, // client MAC or "broadcast"
@@ -814,7 +879,25 @@ pub fn deauth(
     count: u32,
     channel: u16,
     reason: u16,
+    whitelist: &[[u8; 6]],
 ) -> Result<DeauthReport, WifiError> {
+    // Safety gate: never deauth a whitelisted BSSID or our own uplink. This runs
+    // before any radio syscall, so a whitelisted target touches no hardware.
+    if is_mac_whitelisted(bssid, whitelist) {
+        return Ok(DeauthReport {
+            ok: true,
+            skipped: true,
+            iface: iface.to_string(),
+            bssid: mac_str(bssid),
+            target: match client {
+                Some(c) => mac_str(c),
+                None => "broadcast".into(),
+            },
+            sent: 0,
+            channel,
+            reason,
+        });
+    }
     require_monitor(iface)?;
     set_channel(iface, channel)
         .map_err(|e| WifiError::from(format!("set channel {} on {}: {}", channel, iface, e)))?;
@@ -837,6 +920,7 @@ pub fn deauth(
             Some(c) => mac_str(c),
             None => "broadcast".into(),
         },
+        skipped: false,
         sent,
         channel,
         reason,
@@ -872,10 +956,15 @@ pub fn capture(
     deauth_count: u32,
     reason: u16,
     outdir: &str,
+    whitelist: &[[u8; 6]],
 ) -> Result<CaptureReport, WifiError> {
     require_monitor(iface)?;
     set_channel(iface, channel)
         .map_err(|e| WifiError::from(format!("set channel {} on {}: {}", channel, iface, e)))?;
+
+    // Respect the deauth whitelist: skip the provocation burst for a protected
+    // or local-uplink BSSID, but keep capturing passively.
+    let do_deauth = do_deauth && bssid.map(|b| !is_mac_whitelisted(b, whitelist)).unwrap_or(true);
 
     let mut deauth_sent = 0u32;
     if do_deauth {
@@ -1005,6 +1094,34 @@ mod tests {
         assert_eq!(parse_mac("AA-BB-CC-DD-EE-FF"), None);
         assert_eq!(parse_mac("aa:bb:cc:dd:ee"), None);
         assert_eq!(mac_str(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab]), "01:23:45:67:89:ab");
+    }
+
+    #[test]
+    fn test_deauth_whitelist_helpers() {
+        let a = parse_mac("aa:bb:cc:dd:ee:ff").unwrap();
+        let b = parse_mac("11:22:33:44:55:66").unwrap();
+        assert!(is_mac_whitelisted(&a, &[a]));
+        assert!(!is_mac_whitelisted(&b, &[a]));
+        // list parse is case-insensitive and tolerates spaces/commas
+        let wl = parse_mac_list("AA:BB:CC:DD:EE:FF, 11:22:33:44:55:66  garbage");
+        assert_eq!(wl.len(), 2);
+        assert!(is_mac_whitelisted(&a, &wl));
+        assert!(is_mac_whitelisted(&b, &wl));
+        // the associated-AP line parser feeds the auto-skip of our own uplink
+        let assoc =
+            parse_associated_bssids("Connected to 11:22:33:44:55:66 (on wlan0)\n\tSSID: Home\n");
+        assert_eq!(assoc, vec![b]);
+    }
+
+    #[test]
+    fn test_deauth_skips_whitelisted_without_hardware() {
+        // A whitelisted BSSID must short-circuit before any radio syscall, so
+        // this returns a skipped report even on a bogus interface (no hardware).
+        let bssid = parse_mac("de:ad:be:ef:00:01").unwrap();
+        let rep = deauth("nonexistent99", &bssid, None, 4, 6, 7, &[bssid])
+            .expect("whitelisted target must be skipped, not error");
+        assert!(rep.skipped);
+        assert_eq!(rep.sent, 0);
     }
 
     #[test]

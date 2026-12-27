@@ -1,32 +1,29 @@
-# Build artifacts
-rust_engine/target/
-**/__pycache__/
-**/*.pyc
-**/*.pyo
-.venv/
-venv/
 
-# Credentials & secrets
+*~
+._*
+*.bak-*
+# Build artifacts
 config.json
 config.local.json
-
-# Runtime data
-intelligence_accumulated.json
-intelligence/memory/*.json
-!intelligence/memory/.gitkeep
-
-# OS files
+# Credentials & secrets
 .DS_Store
-Thumbs.db
-*.swp
-*.swo
-*~
-
-# IDE
-.vscode/
-.idea/
-
 .env
-*.bak-*
-._*
+# IDE
+.idea/
+intelligence_accumulated.json
+!intelligence/memory/.gitkeep
+intelligence/memory/*.json
 level_state.json
+# OS files
+**/*.pyc
+**/__pycache__/
+**/*.pyo
+# Runtime data
+rust_engine/target/
+*.swo
+*.swp
+Thumbs.db
+.venv/
+venv/
+.vscode/
+wifi_selftest.sh

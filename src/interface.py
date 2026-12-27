@@ -3,8 +3,45 @@ import os
 import json
 import time
 import logging
+import subprocess
 
 logger = logging.getLogger("pwonagotchi.interface")
+
+
+def _looks_like_mac(s):
+    """True if s is a MAC/BSSID like aa:bb:cc:dd:ee:ff (case-insensitive)."""
+    s = (s or "").strip()
+    parts = s.split(":")
+    return len(parts) == 6 and all(
+        len(p) == 2 and all(c in "0123456789abcdefABCDEF" for c in p) for p in parts
+    )
+
+
+def deauth_target_whitelisted(bssid, ssid, whitelist, assoc_bssid=None, assoc_ssid=None):
+    """Return True when an AP must be skipped by the deauth path.
+
+    An AP is skipped when its BSSID or SSID appears in ``whitelist`` (each entry
+    is treated as a BSSID when it looks like a MAC, otherwise as an SSID), or
+    when it is the AP this host is currently associated with (``assoc_bssid`` /
+    ``assoc_ssid``). BSSID matching is case-insensitive; SSID matching is exact.
+    """
+    b = (bssid or "").strip().lower()
+    s = ssid or ""
+    wl_bssids = set()
+    wl_ssids = set()
+    for entry in (whitelist or []):
+        e = (entry or "").strip()
+        if not e:
+            continue
+        if _looks_like_mac(e):
+            wl_bssids.add(e.lower())
+        else:
+            wl_ssids.add(e)
+    if assoc_bssid:
+        wl_bssids.add(assoc_bssid.strip().lower())
+    if assoc_ssid:
+        wl_ssids.add(assoc_ssid)
+    return bool((b and b in wl_bssids) or (s and s in wl_ssids))
 
 class IntelligenceResult:
     """Standardized intelligence observation container."""
@@ -260,6 +297,29 @@ class PwonagotchiOrchestrator:
         except Exception as e:
             logger.error(f"Failed to save history: {e}")
 
+    def _associated_ap(self):
+        """Best-effort (bssid, ssid) of the AP this host is associated with on
+        its uplink (default wlan0), via ``iw dev <iface> link``. Returns
+        (None, None) if not associated or ``iw`` is unavailable."""
+        iface = os.environ.get("PWN_UPLINK_IFACE", "wlan0")
+        try:
+            out = subprocess.run(
+                ["iw", "dev", iface, "link"],
+                capture_output=True, text=True, timeout=5,
+            ).stdout
+        except Exception:
+            return None, None
+        bssid = ssid = None
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("Connected to "):
+                parts = line.split()
+                if len(parts) >= 3:
+                    bssid = parts[2]
+            elif line.startswith("SSID:"):
+                ssid = line[5:].strip()
+        return bssid, ssid
+
     async def wifi_native_pass(self):
         """v1.7.0: native 802.11 recon + gated deauth via pwon_core wifi.
 
@@ -292,20 +352,46 @@ class PwonagotchiOrchestrator:
         de = cfg.get('deauth', {})
         if de.get('enabled') and aps:
             thr = int(de.get('rssi_threshold', -60))
+            whitelist = de.get('whitelist', []) or []
+            assoc_bssid, assoc_ssid = self._associated_ap()
+            # Hand the engine an explicit BSSID whitelist (defense in depth):
+            # configured BSSIDs, SSID-whitelist entries resolved against this
+            # scan, and the AP we're associated with. The engine also auto-skips
+            # the uplink on its own, but passing it keeps the guard intact.
+            env_bssids = set()
+            for entry in whitelist:
+                e = (entry or '').strip()
+                if _looks_like_mac(e):
+                    env_bssids.add(e.lower())
+            for ap in aps:
+                if ap.get('ssid') and ap.get('ssid') in whitelist and ap.get('bssid'):
+                    env_bssids.add(ap['bssid'].lower())
+            if assoc_bssid:
+                env_bssids.add(assoc_bssid.lower())
+            if env_bssids:
+                os.environ['PWON_DEAUTH_WHITELIST'] = ','.join(sorted(env_bssids))
+            else:
+                os.environ.pop('PWON_DEAUTH_WHITELIST', None)
             for ap in aps:
                 try:
                     rssi = int(ap.get('signal', -128))
                 except (TypeError, ValueError):
                     continue
-                if rssi >= thr:
-                    bssid = ap.get('bssid', '')
-                    ok2, out2 = await self._execute(
-                        ["wifi", "deauth", iface, bssid, "broadcast",
-                         str(de.get('count', 4)), str(ap.get('ch', 1)),
-                         str(de.get('reason', 3))], timeout=30)
-                    logger.info(f"wifi deauth {bssid} rssi={rssi}: "
-                                f"{'ok' if ok2 else 'FAIL'} {out2[:100]}")
-                    break  # one AP per cycle: keep shared/home airtime calm
+                if rssi < thr:
+                    continue
+                bssid = ap.get('bssid', '')
+                ssid = ap.get('ssid', '')
+                if deauth_target_whitelisted(bssid, ssid, whitelist, assoc_bssid, assoc_ssid):
+                    logger.info(f"wifi deauth SKIP {bssid} ({ssid or 'hidden'}): "
+                                f"whitelisted or own uplink")
+                    continue
+                ok2, out2 = await self._execute(
+                    ["wifi", "deauth", iface, bssid, "broadcast",
+                     str(de.get('count', 4)), str(ap.get('ch', 1)),
+                     str(de.get('reason', 3))], timeout=30)
+                logger.info(f"wifi deauth {bssid} rssi={rssi}: "
+                            f"{'ok' if ok2 else 'FAIL'} {out2[:100]}")
+                break  # one non-whitelisted AP per cycle: keep airtime calm
 
     async def run_intelligence_cycle(self, seed_targets: list[str], iterations: int = 3):
         # Cracker integration: fire a background capture window when due, and

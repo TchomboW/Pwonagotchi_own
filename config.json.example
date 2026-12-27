@@ -32,5 +32,17 @@
     "logging": {
         "level": "INFO",
         "file": null
+    },
+    "wifi": {
+        "enabled": true,
+        "monitor_iface": "",
+        "channels": "1-13",
+        "deauth": {
+            "enabled": false,
+            "rssi_threshold": -60,
+            "count": 4,
+            "reason": 3,
+            "whitelist": ["AA:BB:CC:DD:EE:FF", "MyHomeNetwork"]
+        }
     }
 }
